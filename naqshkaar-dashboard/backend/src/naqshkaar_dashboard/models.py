@@ -1,0 +1,236 @@
+"""Tables the dashboard owns. All live in schema `studio` of the scraper's database.
+
+Two references cross into the scraper's schema `public`, and both are deliberate:
+  * generation_jobs.product_id and assets.product_id -> public.products(id). The scraper never
+    deletes a product (it only deactivates it), so this foreign key can never block the scraper.
+    It is declared in the migration only, so the ORM never needs the scraper's tables loaded.
+  * job_inputs.product_image_id has NO foreign key on purpose: the scraper deletes image rows that
+    leave a product on every re-scrape. The picture itself is copied into our storage when the job
+    is created, so a job never depends on that row still existing.
+
+No relationship is lazy="joined": an eager join turns a FOR UPDATE query into an outer join, which
+PostgreSQL rejects (that exact bug stopped the v1 studio's worker from ever qualifying a model).
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    Numeric,
+    SmallInteger,
+    String,
+    Text,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+SCHEMA = "studio"
+
+NAMING = {
+    "ix": "ix_%(column_0_label)s",
+    "uq": "uq_%(table_name)s_%(column_0_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+KEY_SCOPES = ("worker", "admin")
+JOB_STATUSES = ("queued", "claimed", "running", "uploaded", "succeeded", "failed", "cancelled")
+ACTIVE_JOB_STATUSES = ("queued", "claimed", "running")
+ASSET_STATUSES = (
+    "received",  # the worker's GLB is stored; nothing checked yet (Phase 2 stops here)
+    "checking",  # qualification is running (Phase 4)
+    "in_review",  # automatic checks passed; a person must look at it
+    "needs_correction",  # a required automatic check failed
+    "approved",  # a person accepted it
+    "rejected",  # a person refused it
+    "stale",  # the product's dimensions changed after it was checked
+)
+INPUT_ROLES = ("primary", "gallery")
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
+
+def _now() -> Any:
+    return mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(schema=SCHEMA, naming_convention=NAMING)
+
+
+class ApiKey(Base):
+    """Keys for GPU workers (scope worker) and for administration (scope admin). Only a hash is
+    stored; the key itself is shown once, when it is created."""
+
+    __tablename__ = "api_keys"
+    __table_args__ = (CheckConstraint(_in("scope", KEY_SCOPES), name="scope"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    scope: Mapped[str] = mapped_column(Text)
+    prefix: Mapped[str] = mapped_column(String(16))
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = _now()
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class GenerationEngine(Base):
+    """An image-to-3D model a worker can run. `max_input_images` is data, not code: TRELLIS.2 takes
+    one picture, TRELLIS up to four. Change it here if your engine build accepts more."""
+
+    __tablename__ = "engines"
+    __table_args__ = (CheckConstraint("max_input_images BETWEEN 1 AND 8", name="max_input_images"),)
+
+    code: Mapped[str] = mapped_column(Text, primary_key=True)
+    display_name: Mapped[str] = mapped_column(Text)
+    supports_multi_image: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    max_input_images: Mapped[int] = mapped_column(SmallInteger, server_default=text("1"))
+    min_vram_gb: Mapped[int | None] = mapped_column(SmallInteger)
+    default_params: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb")
+    )
+    is_enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    sort_order: Mapped[int] = mapped_column(Integer, server_default=text("100"))
+    notes: Mapped[str | None] = mapped_column(Text)
+
+
+class Worker(Base):
+    """A GPU (or test) worker that has connected. Online = seen within worker_online_seconds."""
+
+    __tablename__ = "workers"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    engines: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
+    hostname: Mapped[str | None] = mapped_column(Text)
+    gpu_name: Mapped[str | None] = mapped_column(Text)
+    gpu_vram_gb: Mapped[Decimal | None] = mapped_column(Numeric(6, 1))
+    version: Mapped[str | None] = mapped_column(Text)
+    api_key_id: Mapped[int | None] = mapped_column(
+        ForeignKey("studio.api_keys.id", ondelete="SET NULL")
+    )
+    first_seen_at: Mapped[datetime] = _now()
+    last_seen_at: Mapped[datetime] = _now()
+
+
+class GenerationJob(Base):
+    """One request to turn a product's pictures into a GLB with one engine.
+
+    queued -> claimed -> running -> uploaded -> succeeded
+                 '-- error or lost heartbeat --> queued again until max_attempts, then failed
+    queued / claimed / running -> cancelled (by a person)
+    """
+
+    __tablename__ = "generation_jobs"
+    __table_args__ = (
+        CheckConstraint(_in("status", JOB_STATUSES), name="status"),
+        CheckConstraint("progress BETWEEN 0 AND 100", name="progress"),
+        Index("ix_generation_jobs_queue", "status", "priority", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )  # fmt: skip
+    product_id: Mapped[int] = mapped_column(BigInteger, index=True)  # FK in the migration
+    engine_code: Mapped[str] = mapped_column(ForeignKey("studio.engines.code"))
+    status: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
+    priority: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
+    params: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    attempts: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
+    max_attempts: Mapped[int] = mapped_column(SmallInteger, server_default=text("2"))
+    worker_id: Mapped[str | None] = mapped_column(
+        ForeignKey("studio.workers.id", ondelete="SET NULL")
+    )
+    progress: Mapped[float] = mapped_column(Float, server_default=text("0"))
+    # The size the model will be scaled to, copied from the product when the job was created, so a
+    # later change of the product's dimensions is visible as a difference rather than lost.
+    target_width_cm: Mapped[Decimal | None] = mapped_column(Numeric(7, 1))
+    target_depth_cm: Mapped[Decimal | None] = mapped_column(Numeric(7, 1))
+    target_height_cm: Mapped[Decimal | None] = mapped_column(Numeric(7, 1))
+    dimension_source: Mapped[str | None] = mapped_column(Text)
+    runtime_meta: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    error_message: Mapped[str | None] = mapped_column(Text)
+    log: Mapped[str] = mapped_column(Text, server_default=text("''"))
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    inputs: Mapped[list[JobInput]] = relationship(
+        order_by="JobInput.position", cascade="all, delete-orphan", lazy="selectin"
+    )
+    asset: Mapped[Asset | None] = relationship(back_populates="job", lazy="selectin")
+
+
+class JobInput(Base):
+    """A picture given to the engine, copied into our storage as PNG when the job was created."""
+
+    __tablename__ = "job_inputs"
+    __table_args__ = (CheckConstraint(_in("role", INPUT_ROLES), name="role"),)
+
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("studio.generation_jobs.id", ondelete="CASCADE"), primary_key=True
+    )
+    position: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
+    product_image_id: Mapped[int | None] = mapped_column(BigInteger)  # no FK, see module docstring
+    source_url: Mapped[str] = mapped_column(Text)
+    stored_path: Mapped[str] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(String(64))
+    width_px: Mapped[int] = mapped_column(Integer)
+    height_px: Mapped[int] = mapped_column(Integer)
+    view_angle: Mapped[str] = mapped_column(Text, server_default=text("'unknown'"))
+    role: Mapped[str] = mapped_column(Text, server_default=text("'gallery'"))
+
+
+class Asset(Base):
+    """A GLB for a product: generated by a job (job_id set) or, later, uploaded by hand."""
+
+    __tablename__ = "assets"
+    __table_args__ = (CheckConstraint(_in("status", ASSET_STATUSES), name="status"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4,
+        server_default=text("gen_random_uuid()"),
+    )  # fmt: skip
+    product_id: Mapped[int] = mapped_column(BigInteger, index=True)  # FK in the migration
+    job_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("studio.generation_jobs.id", ondelete="SET NULL"), unique=True
+    )
+    engine_code: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default=text("'received'"))
+    glb_path: Mapped[str] = mapped_column(Text)
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str] = mapped_column(String(64))
+    target_width_cm: Mapped[Decimal | None] = mapped_column(Numeric(7, 1))
+    target_depth_cm: Mapped[Decimal | None] = mapped_column(Numeric(7, 1))
+    target_height_cm: Mapped[Decimal | None] = mapped_column(Numeric(7, 1))
+    runtime_meta: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    job: Mapped[GenerationJob | None] = relationship(back_populates="asset", lazy="selectin")

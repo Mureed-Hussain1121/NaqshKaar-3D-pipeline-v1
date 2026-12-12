@@ -1,0 +1,86 @@
+"""ORM objects -> JSON for the admin API (and the UI in Phase 3)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from naqshkaar_dashboard.models import GenerationEngine, GenerationJob, Worker
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+def _num(value: Decimal | None) -> float | None:
+    return float(value) if value is not None else None
+
+
+def job(j: GenerationJob, *, detail: bool = False) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": str(j.id),
+        "product_id": j.product_id,
+        "engine": j.engine_code,
+        "status": j.status,
+        "progress": j.progress,
+        "priority": j.priority,
+        "attempts": j.attempts,
+        "max_attempts": j.max_attempts,
+        "worker_id": j.worker_id,
+        "error_message": j.error_message,
+        "target_dimensions_cm": {
+            "width": _num(j.target_width_cm),
+            "depth": _num(j.target_depth_cm),
+            "height": _num(j.target_height_cm),
+            "source": j.dimension_source,
+        },
+        "asset_id": str(j.asset.id) if j.asset else None,
+        "inputs": [
+            {
+                "position": i.position,
+                "product_image_id": i.product_image_id,
+                "source_url": i.source_url,
+                "role": i.role,
+                "width_px": i.width_px,
+                "height_px": i.height_px,
+            }
+            for i in j.inputs
+        ],
+        "created_at": _iso(j.created_at),
+        "claimed_at": _iso(j.claimed_at),
+        "started_at": _iso(j.started_at),
+        "heartbeat_at": _iso(j.heartbeat_at),
+        "finished_at": _iso(j.finished_at),
+    }
+    if detail:
+        out.update(params=j.params, runtime_meta=j.runtime_meta, log=j.log)
+    return out
+
+
+def engine(e: GenerationEngine, online: int) -> dict[str, Any]:
+    return {
+        "code": e.code,
+        "display_name": e.display_name,
+        "supports_multi_image": e.supports_multi_image,
+        "max_input_images": e.max_input_images,
+        "min_vram_gb": e.min_vram_gb,
+        "default_params": e.default_params,
+        "is_enabled": e.is_enabled,
+        "notes": e.notes,
+        "online_workers": online,
+    }
+
+
+def worker(w: Worker, online: bool) -> dict[str, Any]:
+    return {
+        "id": w.id,
+        "engines": w.engines,
+        "hostname": w.hostname,
+        "gpu_name": w.gpu_name,
+        "gpu_vram_gb": _num(w.gpu_vram_gb),
+        "version": w.version,
+        "online": online,
+        "first_seen_at": _iso(w.first_seen_at),
+        "last_seen_at": _iso(w.last_seen_at),
+    }
