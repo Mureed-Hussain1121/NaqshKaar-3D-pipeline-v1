@@ -1,7 +1,8 @@
 // The one place that talks to the backend. Same origin, so the HttpOnly session cookie goes along by
 // itself; every change also sends X-Dashboard: 1, which the backend demands (CSRF protection).
 import type {
-  Category, Engine, Job, Page, ProductDetail, ProductSummary, Stats, Worker,
+  Asset, Category, Engine, Job, Page, ProductDetail, ProductSummary, PublishOverview, PublishResult,
+  Stats, Worker,
 } from "./types";
 
 export class ApiError extends Error {
@@ -95,4 +96,15 @@ export const api = {
   }) => request<Job>("POST", "/api/jobs", body),
   cancelJob: (id: string) => request<Job>("POST", `/api/jobs/${id}/cancel`),
   retryJob: (id: string) => request<Job>("POST", `/api/jobs/${id}/retry`),
+
+  asset: (id: string) => request<Asset>("GET", `/api/assets/${id}`),
+  review: (id: string, decision: "approve" | "reject", note?: string) =>
+    request<Asset>("POST", `/api/assets/${id}/review`, { decision, note }),
+  turn: (id: string, degrees: number) => request<Asset>("POST", `/api/assets/${id}/turn`, { degrees }),
+  checkAgain: (id: string) => request<Asset>("POST", `/api/assets/${id}/check-again`),
+
+  publishOverview: () => request<PublishOverview>("GET", "/api/publish"),
+  publish: (productId: number, options: { dry_run?: boolean; overwrite_manual?: boolean } = {}) =>
+    request<PublishResult>("POST", `/api/products/${productId}/publish`, options),
+  publishRefresh: () => request<{ updated: number; failed: number }>("POST", "/api/publish/refresh"),
 };

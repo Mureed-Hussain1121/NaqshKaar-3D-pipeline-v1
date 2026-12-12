@@ -6,7 +6,7 @@ import {
   ScrollArea, SimpleGrid, Skeleton, Stack, Table, Text, Title, Tooltip, UnstyledButton,
 } from "@mantine/core";
 import {
-  IconAlertTriangle, IconCheck, IconCopy, IconCube, IconDownload, IconExternalLink,
+  IconAlertTriangle, IconCheck, IconCopy, IconCube, IconExternalLink,
 } from "../icons";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
@@ -14,13 +14,13 @@ import { useNavigate } from "react-router-dom";
 
 import { api } from "../api";
 import {
-  absoluteTime, DIMENSION_SOURCE, explainReason, formatBytes, formatPrice, formatSize, relativeTime,
+  absoluteTime, DIMENSION_SOURCE, explainReason, formatPrice, formatSize,
   sizedImage,
 } from "../format";
 import type { ProductDetail } from "../types";
 import { CategoryLabel, ConfidenceBadge, Status3DBadge } from "./Badges";
 import JobCard from "./JobCard";
-import ModelViewer from "./LazyModelViewer";
+import ModelReview from "./ModelReview";
 
 export default function ProductDrawer({ productId, onClose }: { productId: number | null; onClose: () => void }) {
   const product = useQuery({
@@ -173,17 +173,7 @@ function Details({ p }: { p: ProductDetail }) {
         }
       >
         {latest ? (
-          <Stack gap="xs">
-            <ModelViewer url={latest.file_url} target={latest.target_dimensions_cm} />
-            <Group justify="space-between">
-              <Text size="xs" c="dimmed">
-                {latest.engine} · {formatBytes(latest.size_bytes)} · {relativeTime(latest.created_at)} · not checked yet
-              </Text>
-              <Anchor href={latest.file_url} download size="xs">
-                <Group gap={4}><IconDownload size={14} aria-hidden />Download GLB</Group>
-              </Anchor>
-            </Group>
-          </Stack>
+          <ModelReview asset={latest} productId={p.id} />
         ) : (
           <Text size="sm" c="dimmed">No model yet.</Text>
         )}

@@ -6,9 +6,12 @@ from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from helpers import WORKER, claim, make_glb, queue
+from helpers import WORKER, box_glb, claim, make_glb, queue
 from naqshkaar_dashboard.config import get_settings
+from naqshkaar_dashboard.db import get_engine
 from naqshkaar_dashboard.models import ApiKey, DashboardSession
+from naqshkaar_dashboard.services import assets
+from naqshkaar_dashboard.storage import get_storage
 
 UI = {"X-Dashboard": "1"}
 
@@ -90,7 +93,8 @@ def test_each_product_shows_its_3d_status_derived_from_jobs_and_models(client, A
     queue(client, A, broken)
     finished = claim(client, W)  # oldest first: C
     client.post(f"/api/worker/jobs/{finished['job_id']}/result", headers=W,
-                data={"worker_id": WORKER["worker_id"]}, files={"file": ("m.glb", make_glb())})
+                data={"worker_id": WORKER["worker_id"]}, files={"file": ("m.glb", box_glb())})
+    assets.check_pending(get_engine(), get_storage())  # C's model passes its checks: ready for review
     failing = claim(client, W)  # then D
     client.post(f"/api/worker/jobs/{failing['job_id']}/fail", headers=W,
                 json={"worker_id": WORKER["worker_id"], "error": "bad", "retryable": False})

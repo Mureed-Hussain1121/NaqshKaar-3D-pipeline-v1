@@ -3,14 +3,14 @@
 // and anything that affects the result (an estimated size, no worker online) is said BEFORE the job
 // is queued, not after a GPU has spent ten minutes on it.
 import {
-  Accordion, ActionIcon, Alert, Anchor, Badge, Button, Card, Center, Grid, Group, Image, Modal,
+  Accordion, ActionIcon, Alert, Badge, Button, Card, Center, Grid, Group, Image, Modal,
   NumberInput, Radio, ScrollArea, SegmentedControl, SimpleGrid, Skeleton, Stack, Text, Textarea,
   TextInput, Title, UnstyledButton,
 } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import {
-  IconAlertTriangle, IconCube, IconDownload, IconExternalLink, IconInfoCircle, IconPlayerPlay,
+  IconAlertTriangle, IconCube, IconExternalLink, IconInfoCircle, IconPlayerPlay,
   IconSearch, IconZoomIn,
 } from "../icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -20,10 +20,10 @@ import { useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import { CategoryLabel, ConfidenceBadge, Status3DBadge } from "../components/Badges";
 import JobCard from "../components/JobCard";
-import ModelViewer from "../components/LazyModelViewer";
+import ModelReview from "../components/ModelReview";
 import ProductDrawer from "../components/ProductDrawer";
 import ProductThumb from "../components/ProductThumb";
-import { explainReason, formatBytes, formatSize, isActiveJob, relativeTime, sizedImage } from "../format";
+import { explainReason, formatSize, isActiveJob, sizedImage } from "../format";
 import type { Engine, ProductDetail } from "../types";
 
 export default function GeneratePage() {
@@ -137,7 +137,11 @@ function Workspace({ productId }: { productId: number }) {
   const product = useQuery({
     queryKey: ["product", productId],
     queryFn: () => api.product(productId),
-    refetchInterval: (q) => (q.state.data?.jobs.some((j) => isActiveJob(j.status)) ? 2_500 : false),
+    refetchInterval: (q) =>
+      q.state.data?.jobs.some((j) => isActiveJob(j.status)) ||
+      ["received", "checking"].includes(q.state.data?.assets[0]?.status ?? "")
+        ? 2_500
+        : false,
   });
   const engines = useQuery({ queryKey: ["engines"], queryFn: api.engines, refetchInterval: 10_000 });
 
@@ -422,17 +426,7 @@ function WorkspaceBody({ p, engines }: { p: ProductDetail; engines: Engine[] }) 
             <Stack gap="xs">
               <Title order={4}>Latest model</Title>
               {latest ? (
-                <>
-                  <ModelViewer url={latest.file_url} target={latest.target_dimensions_cm} />
-                  <Group justify="space-between">
-                    <Text size="xs" c="dimmed">
-                      {latest.engine} · {formatBytes(latest.size_bytes)} · {relativeTime(latest.created_at)} · not checked yet
-                    </Text>
-                    <Anchor href={latest.file_url} download size="xs">
-                      <Group gap={4}><IconDownload size={14} aria-hidden />Download GLB</Group>
-                    </Anchor>
-                  </Group>
-                </>
+                <ModelReview asset={latest} productId={p.id} />
               ) : (
                 <Text size="sm" c="dimmed">The model appears here when a job finishes.</Text>
               )}

@@ -24,6 +24,7 @@ from naqshkaar_dashboard.models import ApiKey, DashboardSession
 from naqshkaar_dashboard.security import hash_key
 from naqshkaar_dashboard.services.jobs import now_utc
 from naqshkaar_dashboard.storage import Storage, get_storage
+from naqshkaar_dashboard.supabase import Supabase
 
 SESSION_COOKIE = "nqk_session"
 CSRF_HEADER = "X-Dashboard"
@@ -95,6 +96,14 @@ def require_admin(
 
 def storage_dep() -> Storage:
     return get_storage()
+
+
+def supabase_dep() -> Iterator[Supabase]:
+    client = Supabase.from_settings()
+    try:
+        yield client
+    finally:
+        client.close()
 
 
 def image_client() -> Iterator[httpx.Client]:

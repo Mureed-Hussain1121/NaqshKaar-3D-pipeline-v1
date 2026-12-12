@@ -18,6 +18,9 @@ dependencies = [
     "pydantic-settings>=2.2",
     "httpx>=0.27",
     "pillow>=10",
+    "numpy>=1.24",
+    "trimesh>=4.4",
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]

@@ -1,7 +1,8 @@
 // Shapes returned by the dashboard API (backend: naqshkaar_dashboard/services/catalogue.py,
 // serializers.py). Keep in step with those files.
 
-export type Status3D = "none" | "generating" | "model_ready" | "failed" | "approved";
+export type Status3D =
+  | "none" | "generating" | "model_ready" | "needs_correction" | "failed" | "approved" | "published";
 export type JobStatus =
   | "queued" | "claimed" | "running" | "uploaded" | "succeeded" | "failed" | "cancelled";
 export type Confidence = "high" | "medium" | "low";
@@ -52,12 +53,35 @@ export interface ProductImage {
   is_primary: boolean;
 }
 
+export type AssetStatus =
+  | "received" | "checking" | "in_review" | "needs_correction" | "approved" | "rejected" | "stale";
+
+export interface Check {
+  code: string;
+  label: string;
+  outcome: "pass" | "warn" | "fail" | "pending";
+  message: string;
+  required: boolean;
+}
+
 export interface Asset {
   id: string;
   product_id: number;
   job_id: string | null;
   engine: string | null;
-  status: string;
+  status: AssetStatus;
+  fitted: boolean;
+  checks: Check[];
+  fitted_extents_m: { width: number; depth: number; height: number } | null;
+  distortion: number | null;
+  yaw_deg: number;
+  auto_yaw_deg: number;
+  triangles: number | null;
+  checked_at: string | null;
+  check_error: string | null;
+  review_note: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
   size_bytes: number;
   target_dimensions_cm: { width: number | null; depth: number | null; height: number | null };
   runtime_meta: Record<string, unknown>;
@@ -129,7 +153,7 @@ export interface Worker {
 export interface Stats {
   catalogue: {
     products: number; needs_review: number; no_model: number; generating: number;
-    model_ready: number; failed: number; approved: number;
+    model_ready: number; needs_correction: number; failed: number; approved: number; published: number;
   };
   workers_online: Worker[];
   engines_online: string[];
@@ -138,3 +162,27 @@ export interface Stats {
 export interface Category { slug: string; name: string; products: number }
 
 export interface Page<T> { total: number; items: T[] }
+
+export type PublishState = "ready" | "published" | "update_ready" | "blocked" | "published_blocked";
+
+export interface PublishItem {
+  product_id: number;
+  title: string;
+  state: PublishState;
+  reasons: string[];
+  asset_id: string | null;
+  published_at: string | null;
+  model_path: string | null;
+  last_error: string | null;
+}
+
+export interface PublishOverview { configured: boolean; url: string | null; bucket: string; items: PublishItem[] }
+
+export interface PublishResult {
+  product_id: number;
+  status: "published" | "skipped" | "failed" | "dry_run";
+  message: string;
+  row: Record<string, unknown>;
+  model_path: string | null;
+  thumbnail_path: string | null;
+}

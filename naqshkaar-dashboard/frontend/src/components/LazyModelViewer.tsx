@@ -7,7 +7,7 @@ import type { TargetCm } from "./ModelViewer";
 
 const ModelViewer = lazy(() => import("./ModelViewer"));
 
-export default function LazyModelViewer(props: { url: string; target?: TargetCm }) {
+export default function LazyModelViewer(props: { url: string; target?: TargetCm; fitted?: boolean }) {
   return (
     <Suspense fallback={<Skeleton h={380} radius="md" aria-label="Loading the 3D viewer" />}>
       <ModelViewer {...props} />

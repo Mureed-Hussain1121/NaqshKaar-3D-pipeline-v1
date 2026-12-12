@@ -171,8 +171,8 @@ export default function CataloguePage() {
   const statCards: { label: string; value?: number; active: boolean; onClick: () => void; color?: string }[] = [
     { label: "Products", value: c?.products, active: !status3d && !review, onClick: () => set({ status: null, review: null }) },
     { label: STATUS_3D.none.label, value: c?.no_model, active: status3d === "none", onClick: () => set({ status: "none", review: null }) },
-    { label: STATUS_3D.generating.label, value: c?.generating, active: status3d === "generating", onClick: () => set({ status: "generating", review: null }), color: "blue" },
     { label: STATUS_3D.model_ready.label, value: c?.model_ready, active: status3d === "model_ready", onClick: () => set({ status: "model_ready", review: null }), color: "teal" },
+    { label: STATUS_3D.published.label, value: c?.published, active: status3d === "published", onClick: () => set({ status: "published", review: null }), color: "grape" },
     { label: "Needs review", value: c?.needs_review, active: review, onClick: () => set({ review: review ? null : "1", status: null }), color: "orange" },
   ];
 

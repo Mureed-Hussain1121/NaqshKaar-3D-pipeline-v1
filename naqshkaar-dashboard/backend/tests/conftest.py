@@ -29,7 +29,7 @@ from naqshkaar_dashboard.models import ApiKey, GenerationEngine
 from naqshkaar_dashboard.security import display_prefix, generate_key, hash_key
 
 STUDIO_TABLES = (
-    "studio.sessions, studio.assets, studio.job_inputs, studio.generation_jobs, studio.workers, "
+    "studio.publications, studio.sessions, studio.assets, studio.job_inputs, studio.generation_jobs, studio.workers, "
     "studio.engines, studio.api_keys"
 )
 STUB_TABLES = "public.product_images, public.products, public.categories, public.stores"

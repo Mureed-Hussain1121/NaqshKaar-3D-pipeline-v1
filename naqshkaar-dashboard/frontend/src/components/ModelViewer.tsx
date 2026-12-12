@@ -5,7 +5,7 @@
 // that resizes the file itself comes later. "Show at the product's real size" previews that: it
 // stretches the model to the store's W x D x H so you can judge proportions now.
 import { Alert, Group, Stack, Switch, Text } from "@mantine/core";
-import { Bounds, Edges, Grid, OrbitControls, useGLTF } from "@react-three/drei";
+import { Bounds, Edges, Grid, Html, OrbitControls, useGLTF } from "@react-three/drei";
 import { Canvas, useThree } from "@react-three/fiber";
 import { IconAlertTriangle } from "../icons";
 import { Component, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
@@ -60,11 +60,18 @@ function NeutralEnvironment() {
 
 function RealSizeBox({ w, d, h }: { w: number; d: number; h: number }) {
   return (
-    <mesh position={[0, h / 2, 0]}>
-      <boxGeometry args={[w, h, d]} />
-      <meshBasicMaterial transparent opacity={0} depthWrite={false} />
-      <Edges color="#e64980" />
-    </mesh>
+    <group>
+      <mesh position={[0, h / 2, 0]}>
+        <boxGeometry args={[w, h, d]} />
+        <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+        <Edges color="#e64980" />
+      </mesh>
+      <Html position={[0, 0.01, d / 2 + 0.12]} center style={{ pointerEvents: "none" }}>
+        <span style={{ font: "600 11px system-ui", color: "#e64980", background: "rgba(255,255,255,.9)", padding: "1px 6px", borderRadius: 8 }}>
+          front
+        </span>
+      </Html>
+    </group>
   );
 }
 
@@ -85,9 +92,11 @@ class ViewerBoundary extends Component<{ children: ReactNode }, { error: string 
   }
 }
 
-export default function ModelViewer({ url, target }: { url: string; target?: TargetCm }) {
+export default function ModelViewer({ url, target, fitted = false }: { url: string; target?: TargetCm; fitted?: boolean }) {
+  // `fitted`: the file itself is already at the product's real size (it was checked), so it is
+  // shown as it is; otherwise it can be stretched to the size as a preview.
   const hasTarget = complete(target);
-  const [fit, setFit] = useState(hasTarget);
+  const [fit, setFit] = useState(hasTarget && !fitted);
   const [raw, setRaw] = useState<THREE.Vector3 | null>(null);
   useEffect(() => setRaw(null), [url]);
   const m = hasTarget ? { width: target.width / 100, depth: target.depth / 100, height: target.height / 100 } : null;
@@ -112,7 +121,9 @@ export default function ModelViewer({ url, target }: { url: string; target?: Tar
         </div>
       </ViewerBoundary>
       <Group justify="space-between" gap="xs">
-        {hasTarget ? (
+        {fitted ? (
+          <Text size="xs" c="dimmed">Shown as checked: the file is at the product's real size.</Text>
+        ) : hasTarget ? (
           <Switch
             size="sm"
             checked={fit}
@@ -124,7 +135,7 @@ export default function ModelViewer({ url, target }: { url: string; target?: Tar
         )}
         <Text size="xs" c="dimmed">
           <span style={{ color: "#e64980", fontWeight: 700 }}>Pink box</span> = size from the store
-          {raw && ` · file as generated: ${raw.x.toFixed(2)} × ${raw.z.toFixed(2)} × ${raw.y.toFixed(2)} units`}
+          {raw && ` · file: ${raw.x.toFixed(2)} × ${raw.z.toFixed(2)} × ${raw.y.toFixed(2)} ${fitted ? "m" : "units"}`}
         </Text>
       </Group>
     </Stack>

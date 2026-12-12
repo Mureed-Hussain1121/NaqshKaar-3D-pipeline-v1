@@ -59,3 +59,18 @@ def to_png(data: bytes) -> PreparedImage:
         raise ImageFetchError(f"not a usable image: {exc}") from exc
     png = out.getvalue()
     return PreparedImage(png, width, height, hashlib.sha256(png).hexdigest())
+
+
+def to_webp(data: bytes, max_side: int = 800, quality: int = 85) -> bytes:
+    """A thumbnail: upright, longest side at most `max_side` pixels, WebP."""
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            img.load()
+            img = ImageOps.exif_transpose(img)
+            img = img.convert("RGBA" if img.mode in ("RGBA", "LA", "P") else "RGB")
+            img.thumbnail((max_side, max_side))
+            out = io.BytesIO()
+            img.save(out, format="WEBP", quality=quality, method=4)
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+        raise ImageFetchError(f"not a usable image: {exc}") from exc
+    return out.getvalue()

@@ -228,6 +228,21 @@ class Asset(Base):
     target_depth_cm: Mapped[Decimal | None] = mapped_column(Numeric(7, 1))
     target_height_cm: Mapped[Decimal | None] = mapped_column(Numeric(7, 1))
     runtime_meta: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    # Checks (services/qualify.py): the file scaled to the product's real size, and how it went.
+    fit_path: Mapped[str | None] = mapped_column(Text)
+    checks: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    fitted_extents_m: Mapped[dict[str, float] | None] = mapped_column(JSONB)
+    scale_factors: Mapped[dict[str, float] | None] = mapped_column(JSONB)
+    distortion: Mapped[float | None] = mapped_column(Float)
+    yaw_deg: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))  # chosen by a person
+    auto_yaw_deg: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
+    triangles: Mapped[int | None] = mapped_column(Integer)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    check_error: Mapped[str | None] = mapped_column(Text)
+    # Review by a person
+    review_note: Mapped[str | None] = mapped_column(Text)
+    reviewed_by: Mapped[str | None] = mapped_column(Text)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -247,3 +262,29 @@ class DashboardSession(Base):
     api_key_id: Mapped[int] = mapped_column(ForeignKey("studio.api_keys.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = _now()
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+PUBLICATION_STATUSES = ("published", "failed", "skipped")
+
+
+class Publication(Base):
+    """One attempt to put a product into Supabase. A row with supabase_id and status 'published' is
+    proof that THIS dashboard created that Supabase row; rows without such proof (entered by hand)
+    are never overwritten."""
+
+    __tablename__ = "publications"
+    __table_args__ = (CheckConstraint(_in("status", PUBLICATION_STATUSES), name="status"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int] = mapped_column(BigInteger, index=True)  # FK in the migration
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("studio.assets.id", ondelete="SET NULL")
+    )
+    status: Mapped[str] = mapped_column(Text)
+    supabase_id: Mapped[str | None] = mapped_column(Text)
+    model_path: Mapped[str | None] = mapped_column(Text)
+    thumbnail_path: Mapped[str | None] = mapped_column(Text)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    error: Mapped[str | None] = mapped_column(Text)
+    published_by: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _now()

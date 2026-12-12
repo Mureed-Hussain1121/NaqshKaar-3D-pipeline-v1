@@ -37,3 +37,12 @@ def claim(client, worker_headers, worker=None) -> dict | None:
         return None
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def box_glb(extents=(1.0, 0.6, 0.6), offset=(0.3, 0.2, -0.1)) -> bytes:
+    """A real mesh: a box of the given size (x, y, z), off-centre and floating like raw engine output."""
+    import trimesh
+
+    box = trimesh.creation.box(extents=extents)
+    box.apply_translation(offset)
+    return trimesh.Scene(box).export(file_type="glb")

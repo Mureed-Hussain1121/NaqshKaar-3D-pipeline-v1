@@ -40,6 +40,23 @@ class Settings(BaseSettings):
     image_timeout_seconds: float = 30.0
     max_input_image_mb: int = 25
 
+    # Checking generated models (services/assets.py)
+    distortion_warn: float = 1.15  # proportions stretched more than this: a person should look
+    distortion_fail: float = 1.5  # more than this: the model does not match the product
+    triangle_warn: int = 300_000  # heavy for a room planner in a browser
+    model_warn_mb: int = 25  # large for Supabase's free 1 GB and for loading in a browser
+    checking_stuck_minutes: int = 10  # a check that never finished (crash) is tried again
+
+    # Publishing to Supabase (services/publish.py). The SERVICE-ROLE key: keep it in backend/.env only.
+    supabase_url: str = ""
+    supabase_service_key: str = ""
+    supabase_bucket: str = "naqshkaar-products"
+    supabase_table: str = "products"
+    # true after running docs/supabase/001_publish_support.sql: also send source_product_id,
+    # dimension_source and dimension_confidence (columns Naqshkaar ignores, useful for checks)
+    supabase_extra_columns: bool = False
+    publish_config: Path = BACKEND_ROOT / "config" / "supabase.yaml"
+
     # The web UI
     frontend_dist: Path = BACKEND_ROOT.parent / "frontend" / "dist"
     session_days: int = 7  # how long a sign-in lasts

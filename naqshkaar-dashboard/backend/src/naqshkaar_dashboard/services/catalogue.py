@@ -1,11 +1,13 @@
 """Reading the scraped catalogue, joined with each product's 3D state.
 
 `status_3d` is derived, never stored, so it can never disagree with the jobs and models it summarises:
-    approved     a person approved a model (Phase 4)
-    generating   a job is queued or running
-    model_ready  a model was generated and waits for checks/review
-    failed       the latest job failed and there is no model
-    none         nothing has been tried yet
+    generating        a job is queued or running, or a new model is being checked
+    published         the approved model is in Supabase (Naqshkaar shows it)
+    approved          a person approved a model; not published yet
+    model_ready       a checked model waits for a person's review
+    needs_correction  the model failed a check, or the product's size changed since
+    failed            the latest job failed and there is no model
+    none              nothing has been tried yet (or every model was rejected)
 """
 
 from __future__ import annotations
@@ -15,7 +17,9 @@ from typing import Any
 from sqlalchemy import RowMapping, text
 from sqlalchemy.orm import Session
 
-STATUSES_3D = ("none", "generating", "model_ready", "failed", "approved")
+STATUSES_3D = (
+    "none", "generating", "model_ready", "needs_correction", "failed", "approved", "published",
+)
 
 _CTE = """
 WITH latest_job AS (
@@ -24,6 +28,14 @@ WITH latest_job AS (
 ), latest_asset AS (
     SELECT DISTINCT ON (product_id) product_id, id, status
     FROM studio.assets ORDER BY product_id, created_at DESC
+), approved AS (
+    SELECT DISTINCT ON (product_id) product_id, id
+    FROM studio.assets WHERE status = 'approved'
+    ORDER BY product_id, reviewed_at DESC NULLS LAST, created_at DESC
+), published AS (
+    SELECT DISTINCT ON (product_id) product_id, asset_id
+    FROM studio.publications WHERE status = 'published'
+    ORDER BY product_id, created_at DESC
 ), active_jobs AS (
     SELECT product_id, count(*) AS n FROM studio.generation_jobs
     WHERE status IN ('queued', 'claimed', 'running') GROUP BY product_id
@@ -39,9 +51,11 @@ WITH latest_job AS (
            (SELECT count(*) FROM public.product_images i WHERE i.product_id = p.id) AS image_count,
            la.id AS latest_asset_id,
            CASE
-               WHEN la.status = 'approved' THEN 'approved'
-               WHEN coalesce(aj.n, 0) > 0 THEN 'generating'
-               WHEN la.id IS NOT NULL THEN 'model_ready'
+               WHEN coalesce(aj.n, 0) > 0 OR la.status IN ('received', 'checking') THEN 'generating'
+               WHEN ap.id IS NOT NULL AND pub.asset_id = ap.id THEN 'published'
+               WHEN ap.id IS NOT NULL THEN 'approved'
+               WHEN la.status = 'in_review' THEN 'model_ready'
+               WHEN la.status IN ('needs_correction', 'stale') THEN 'needs_correction'
                WHEN lj.status = 'failed' THEN 'failed'
                ELSE 'none'
            END AS status_3d
@@ -52,6 +66,8 @@ WITH latest_job AS (
     LEFT JOIN latest_job lj ON lj.product_id = p.id
     LEFT JOIN latest_asset la ON la.product_id = p.id
     LEFT JOIN active_jobs aj ON aj.product_id = p.id
+    LEFT JOIN approved ap ON ap.product_id = p.id
+    LEFT JOIN published pub ON pub.product_id = p.id
 )
 """
 
@@ -209,7 +225,9 @@ def stats(db: Session) -> dict[str, Any]:
                        count(*) FILTER (WHERE status_3d = 'generating') AS generating,
                        count(*) FILTER (WHERE status_3d = 'model_ready') AS model_ready,
                        count(*) FILTER (WHERE status_3d = 'failed') AS failed,
-                       count(*) FILTER (WHERE status_3d = 'approved') AS approved
+                       count(*) FILTER (WHERE status_3d = 'needs_correction') AS needs_correction,
+                       count(*) FILTER (WHERE status_3d = 'approved') AS approved,
+                       count(*) FILTER (WHERE status_3d = 'published') AS published
                 FROM catalogue WHERE is_active"""
             )
         )

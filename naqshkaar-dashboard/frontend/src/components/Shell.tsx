@@ -14,6 +14,7 @@ const NAV = [
   { to: "/catalogue", label: "Catalogue" },
   { to: "/generate", label: "Generate 3D" },
   { to: "/jobs", label: "Jobs" },
+  { to: "/publish", label: "Publish" },
 ];
 
 export default function Shell({ userName, children }: { userName: string; children: ReactNode }) {

@@ -1,0 +1,35 @@
+# How a dashboard product becomes a row in Supabase's `products` table (what Naqshkaar reads) and
+# files in the Storage bucket. Edit freely; it is read on every publish.
+
+# Our category (the scraper's slug) -> Supabase `category`. It is also the Storage folder:
+#   models/<category>/...glb and thumbnails/<category>/...webp
+# Supabase's rows entered by hand use sofas, chairs, beds, and the bucket has these folders:
+# sofas, chairs, tables, beds, wardrobes, lamps, cabinets, other. Unlisted categories go to "other".
+categories:
+  sofas: sofas
+  armchairs: chairs
+  dining-chairs: chairs
+  office-chairs: chairs
+  coffee-tables: tables
+  side-tables: tables
+  dining-tables: tables
+  desks: tables
+  nightstands: cabinets
+  beds: beds
+  wardrobes: wardrobes
+  dressers: cabinets
+  tv-units: cabinets
+  bookshelves: cabinets
+  floor-lamps: lamps
+  ceiling-lights: lamps
+  wall-lights: lamps
+  rugs: other
+  mirrors: other
+  wall-art: other
+
+# Brands that are not brands. Habitt's pages call every product's brand "Furniture"; publishing
+# that would put wrong data in front of users, so it is published as empty instead.
+ignore_brands: [Furniture]
+
+# The thumbnail Naqshkaar shows: the store's main picture, as WebP, longest side in pixels.
+thumbnail_max_px: 800

@@ -16,11 +16,12 @@ catalogue scraper ──► PostgreSQL  schema public  (products, picture links)
           unchanged)
 ```
 
-## Status (Phase 3)
+## Status (Phase 4)
 
-Done: the web UI (catalogue, 3D generation, jobs), job queue, worker protocol, API keys, picture
-download, CLI. **Verified** with the unmodified v1 worker Docker image on a real scraped product.
-Not yet: scale qualification and approval, Supabase publishing (Phase 4).
+Done: web UI (catalogue, 3D generation, jobs, publish), job queue, worker protocol, automatic model
+checks with lossless fitting to the real size, review (approve / reject / turn), and publishing to
+Supabase. **Verified** with the unmodified v1 worker image on real scraped products, and read-only
+against the live Supabase. Publishing for real needs the service-role key (see "Publishing").
 
 ## Setup
 
@@ -56,6 +57,7 @@ browser for 7 days; revoking the key signs it out at once.
 | **Catalogue** | Every scraped product. Filter by category, 3D state or review; the cards at the top are filters too. **Columns** shows any field in the table. Click a row (or Enter) for everything: pictures, size and where it came from, review issues with the command that fixes each, the 3D model, the store's specification. |
 | **Generate 3D** | Products without a model are listed first. Pick an engine and the pictures, then **Generate**. TRELLIS.2 uses one picture, so choosing another switches to it. The page warns before you start if the size is only an estimate or no worker is online. The model appears with a pink box of the product's real size. |
 | **Jobs** | Every job, live. Cancel a running one, run a finished one again, read its log. |
+| **Publish** | Approved products and what each still needs. **Preview** shows the exact Supabase row and file names without writing; **Publish** puts it in Naqshkaar; **Update prices & stock** refreshes everything already published. |
 
 The header always shows whether a GPU worker is online: jobs queue either way, but only run when a
 worker for their engine is connected.
@@ -122,3 +124,49 @@ Phase 4). It never deletes scraper rows.
 58 tests on a separate database `<db>_dashboard_test` (tests refuse any name not ending in `_test`).
 `test_v1_worker.py` runs the real v1 worker code in-process; it is skipped unless the generator is
 installed: `pip install -e ..\..\naqshkaar-catalogue-studio\generator`.
+
+## Checking and review
+
+When a worker uploads a model, the dashboard checks it within a few seconds:
+
+1. **Fit** it to the product's real W x D x H (metres, +Y up, standing on the floor, centred), turning
+   it a quarter turn if its footprint is the wrong way round. Fitting is **lossless**: one root node with
+   the transform is added; meshes, materials and textures are byte for byte the engine's.
+2. **Measure** the fitted file: every axis within max(5 mm, 1 %), proportions stretched at most x1.5
+   (warning above x1.15), self-contained, opens again. Heavy models (300k+ triangles, 25+ MB) get a warning.
+3. A model that passes waits **for your review** (Generate 3D page or the product dialog). Approving asks
+   you to confirm what the checks cannot see: the right product, nothing extra built in (walls, rugs),
+   right way up, front facing the pink "front" label. **Turn 90 / 180** fixes orientation; **Check again**
+   re-measures after the product's size changed.
+
+Approving sets the scraper's `products.model_status` to `verified` (the column its SKILL.md reserves for
+the 3D side). If the store's size changes later, the model becomes **stale** and must be checked again.
+
+## Publishing to Supabase (what Naqshkaar reads)
+
+One-time setup:
+1. Supabase -> Project Settings -> API: copy the **service_role** key into `backend/.env` as
+   `SUPABASE_SERVICE_KEY=...` (`SUPABASE_URL` is already set). Never commit it or paste it in a chat.
+2. Recommended: run `docs/supabase/001_publish_support.sql` in the Supabase SQL Editor (additive only:
+   a unique index on `product_url`, and three optional columns). Then `SUPABASE_EXTRA_COLUMNS=true`.
+3. `naqshkaar-dashboard supabase-check` must say all columns present and the bucket readable.
+
+Publishing a product uploads `models/<category>/<handle>-<version>.glb` (the fitted model) and
+`thumbnails/<category>/<handle>-<version>.webp` (the store's main picture), then adds or updates its row
+in `products` with exactly the columns of Naqshkaar's handover document. Categories map through
+`backend/config/supabase.yaml`.
+
+Rules that keep Naqshkaar safe:
+- only **approved** models fitted to the product's **current** size;
+- a size **estimated** from the category is never published (set the real one with the scraper's
+  `set-dimensions`);
+- a row the dashboard **did not create** (your rows entered by hand) is **never overwritten**
+  (`--overwrite-manual` exists for when you decide otherwise);
+- a new version gets new file names (no stale caches); the old version's files are removed;
+- if the row cannot be written, the uploaded files are removed again; nothing is ever deleted from the table.
+
+```powershell
+naqshkaar-dashboard publish --all-ready --dry-run   # what would be written, writes nothing
+naqshkaar-dashboard publish --all-ready             # or the Publish page
+naqshkaar-dashboard publish-refresh                 # after each scrape: price, stock, still sold
+```

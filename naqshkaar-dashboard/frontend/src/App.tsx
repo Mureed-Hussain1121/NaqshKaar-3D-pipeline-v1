@@ -7,6 +7,7 @@ import Shell from "./components/Shell";
 import CataloguePage from "./pages/CataloguePage";
 import GeneratePage from "./pages/GeneratePage";
 import JobsPage from "./pages/JobsPage";
+import PublishPage from "./pages/PublishPage";
 import SignInPage from "./pages/SignInPage";
 
 export default function App() {
@@ -41,6 +42,7 @@ export default function App() {
         <Route path="/generate" element={<GeneratePage />} />
         <Route path="/generate/:productId" element={<GeneratePage />} />
         <Route path="/jobs" element={<JobsPage />} />
+        <Route path="/publish" element={<PublishPage />} />
         <Route path="*" element={<Navigate to="/catalogue" replace />} />
       </Routes>
     </Shell>

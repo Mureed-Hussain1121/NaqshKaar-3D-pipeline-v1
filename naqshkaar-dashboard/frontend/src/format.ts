@@ -4,9 +4,11 @@ import type { Confidence, Dimensions, JobStatus, Status3D } from "./types";
 export const STATUS_3D: Record<Status3D, { label: string; color: string; help: string }> = {
   none: { label: "No model", color: "gray", help: "No 3D model has been generated yet." },
   generating: { label: "Generating", color: "blue", help: "A job is waiting for or running on a GPU worker." },
-  model_ready: { label: "Model ready", color: "teal", help: "A model was generated. It has not been checked yet." },
+  model_ready: { label: "To review", color: "teal", help: "A model passed its checks and waits for your review." },
+  needs_correction: { label: "Needs fixing", color: "orange", help: "The model failed a check, or the product's size changed since it was checked." },
   failed: { label: "Failed", color: "red", help: "The last attempt failed and there is no model." },
-  approved: { label: "Approved", color: "green", help: "A person approved the model." },
+  approved: { label: "Approved", color: "green", help: "A person approved the model. Not in Naqshkaar yet: publish it." },
+  published: { label: "Published", color: "grape", help: "The approved model is in Supabase; Naqshkaar shows it." },
 };
 
 export const JOB_STATUS: Record<JobStatus, { label: string; color: string }> = {
@@ -181,3 +183,21 @@ export function sizedImage(url: string | null, width: number): string | null {
     return url;
   }
 }
+
+export const ASSET_STATUS: Record<string, { label: string; color: string }> = {
+  received: { label: "Waiting to be checked", color: "gray" },
+  checking: { label: "Checking…", color: "blue" },
+  in_review: { label: "Ready for your review", color: "teal" },
+  needs_correction: { label: "Needs fixing", color: "orange" },
+  approved: { label: "Approved", color: "green" },
+  rejected: { label: "Rejected", color: "red" },
+  stale: { label: "Size changed: check again", color: "orange" },
+};
+
+export const PUBLISH_STATE: Record<string, { label: string; color: string }> = {
+  ready: { label: "Ready to publish", color: "teal" },
+  published: { label: "In Naqshkaar", color: "grape" },
+  update_ready: { label: "Newer model to publish", color: "blue" },
+  blocked: { label: "Cannot publish yet", color: "orange" },
+  published_blocked: { label: "In Naqshkaar, needs attention", color: "orange" },
+};

@@ -16,27 +16,43 @@ from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import get_engine, session_scope
 from naqshkaar_dashboard.routers import catalogue as catalogue_router
 from naqshkaar_dashboard.routers import jobs as jobs_router
+from naqshkaar_dashboard.routers import models as models_router
 from naqshkaar_dashboard.routers import session as session_router
 from naqshkaar_dashboard.routers import worker as worker_router
-from naqshkaar_dashboard.services import jobs
+from naqshkaar_dashboard.services import assets, jobs
+from naqshkaar_dashboard.storage import get_storage
 
 log = logging.getLogger("naqshkaar_dashboard")
 
 
 def sweep_stale_jobs() -> int:
     with session_scope() as session:
+        assets.release_stuck_checks(session)
         return jobs.requeue_stale_jobs(session)
 
 
+def check_new_models() -> int:
+    return assets.check_pending(get_engine(), get_storage())
+
+
 async def _housekeeping(interval: int) -> None:
+    """Every few seconds: check models workers have uploaded. Every `interval`: requeue jobs whose
+    worker went silent, and retry checks a crash left unfinished."""
+    loop = asyncio.get_running_loop()
+    last_sweep = loop.time()
     while True:
-        await asyncio.sleep(interval)
+        await asyncio.sleep(min(5, interval))
         try:
-            requeued = await asyncio.to_thread(sweep_stale_jobs)
-            if requeued:
-                log.warning("re-queued %d job(s) whose worker stopped sending heartbeats", requeued)
-        except Exception:  # noqa: BLE001 - the sweep must outlive a database hiccup
-            log.exception("stale-job sweep failed; will try again")
+            checked = await asyncio.to_thread(check_new_models)
+            if checked:
+                log.info("checked %d new model(s)", checked)
+            if loop.time() - last_sweep >= interval:
+                last_sweep = loop.time()
+                requeued = await asyncio.to_thread(sweep_stale_jobs)
+                if requeued:
+                    log.warning("re-queued %d job(s) whose worker stopped sending heartbeats", requeued)
+        except Exception:  # noqa: BLE001 - housekeeping must outlive a database hiccup
+            log.exception("housekeeping failed; will try again")
 
 
 @contextlib.asynccontextmanager
@@ -62,6 +78,7 @@ def create_app() -> FastAPI:
     app.include_router(session_router.router)
     app.include_router(catalogue_router.router)
     app.include_router(jobs_router.router)
+    app.include_router(models_router.router)
 
     @app.get("/api/health", tags=["meta"])
     def health():

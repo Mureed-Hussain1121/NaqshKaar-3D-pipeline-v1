@@ -96,7 +96,7 @@ def asset_file(
     asset = db.get(Asset, asset_id)
     if asset is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such model")
-    path = storage.path(asset.glb_path)
+    path = storage.path(asset.fit_path or asset.glb_path)
     if not path.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "The model file is missing from DATA_DIR")
     return FileResponse(path, media_type="model/gltf-binary", filename=f"{asset.id}.glb")
