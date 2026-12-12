@@ -7,13 +7,16 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from naqshkaar_dashboard import __version__, scraper
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import get_engine, session_scope
+from naqshkaar_dashboard.routers import catalogue as catalogue_router
 from naqshkaar_dashboard.routers import jobs as jobs_router
+from naqshkaar_dashboard.routers import session as session_router
 from naqshkaar_dashboard.routers import worker as worker_router
 from naqshkaar_dashboard.services import jobs
 
@@ -56,6 +59,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     app = FastAPI(title="Naqshkaar 3D dashboard", version=__version__, lifespan=lifespan)
     app.include_router(worker_router.router)
+    app.include_router(session_router.router)
+    app.include_router(catalogue_router.router)
     app.include_router(jobs_router.router)
 
     @app.get("/api/health", tags=["meta"])
@@ -67,7 +72,28 @@ def create_app() -> FastAPI:
             return {"ok": False, "database": str(exc).splitlines()[0], "contract": []}
         return {"ok": not problems, "database": "ok", "contract": problems, "version": __version__}
 
+    _serve_web_ui(app)
     return app
+
+
+def _serve_web_ui(app: FastAPI) -> None:
+    """The built web UI (frontend/dist), from the same address as the API. Any path that is not a
+    file is answered with index.html, so a reload on /generate/12 still opens the app."""
+    dist = get_settings().frontend_dist.resolve()
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def web_ui(path: str):
+        if path.startswith("api/") or path == "api":
+            raise HTTPException(404, "No such API endpoint")
+        index = dist / "index.html"
+        if not index.is_file():
+            raise HTTPException(
+                404, "The web UI is not built. Run: cd frontend; npm install; npm run build"
+            )
+        target = (dist / path).resolve()
+        if path and dist in target.parents and target.is_file():
+            return FileResponse(target)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
 app = create_app()

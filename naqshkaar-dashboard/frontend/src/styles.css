@@ -1,0 +1,42 @@
+/* Small additions to Mantine's styles. */
+.numeric { font-variant-numeric: tabular-nums; }
+.clickable-row { cursor: pointer; }
+.clickable-row:focus-visible { outline: 2px solid var(--mantine-primary-color-filled); outline-offset: -2px; }
+.thumb {
+  object-fit: contain;
+  background: var(--mantine-color-white);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+}
+.picture-option {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 2px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-white);
+  overflow: hidden;
+  cursor: pointer;
+  aspect-ratio: 1;
+}
+.picture-option img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.picture-option[aria-pressed="true"] {
+  border-color: var(--mantine-primary-color-filled);
+  box-shadow: 0 0 0 3px var(--mantine-primary-color-light);
+}
+.picture-option:focus-visible { outline: 3px solid var(--mantine-primary-color-filled); outline-offset: 2px; }
+.picture-order {
+  position: absolute; top: 6px; left: 6px; min-width: 24px; height: 24px; padding: 0 6px;
+  border-radius: 12px; display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 13px; color: white; background: var(--mantine-primary-color-filled);
+}
+.viewer { width: 100%; height: 380px; border-radius: var(--mantine-radius-md); overflow: hidden;
+  border: 1px solid var(--mantine-color-default-border); background: var(--mantine-color-body); }
+.log { white-space: pre-wrap; font-size: 12px; max-height: 260px; overflow: auto; }
+.engine-card[data-checked="true"] { border-color: var(--mantine-primary-color-filled); }
+.picture-frame {
+  height: 340px; border-radius: var(--mantine-radius-md); overflow: hidden;
+  background: var(--mantine-color-white); border: 1px solid var(--mantine-color-default-border);
+}
+.picture-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }

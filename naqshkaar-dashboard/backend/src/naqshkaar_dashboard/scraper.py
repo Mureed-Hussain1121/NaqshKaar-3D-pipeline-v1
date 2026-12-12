@@ -56,6 +56,7 @@ products = Table(
     Column("description", Text),
     Column("brand", Text),
     Column("category_id", Integer),
+    Column("category_source", Text),  # scraped | manual (scraper migration 0004)
     Column("style", Text),
     Column("color", Text),
     Column("material", Text),

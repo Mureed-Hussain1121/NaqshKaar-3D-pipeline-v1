@@ -16,11 +16,11 @@ catalogue scraper ──► PostgreSQL  schema public  (products, picture links)
           unchanged)
 ```
 
-## Status (Phase 2)
+## Status (Phase 3)
 
-Done: job queue, the worker protocol, API keys, picture download, CLI. **Verified** with the
-unmodified v1 worker Docker image on a real scraped product. Not yet: web UI, scale qualification,
-Supabase publishing.
+Done: the web UI (catalogue, 3D generation, jobs), job queue, worker protocol, API keys, picture
+download, CLI. **Verified** with the unmodified v1 worker Docker image on a real scraped product.
+Not yet: scale qualification and approval, Supabase publishing (Phase 4).
 
 ## Setup
 
@@ -39,6 +39,29 @@ py -3.13 -m venv .venv
 
 `--host 0.0.0.0` is needed only when a worker on ANOTHER machine (or in Docker) connects. API docs:
 http://localhost:8100/docs
+
+### The web UI
+
+Build it once (and after every UI change); the backend then serves it on the same address:
+```powershell
+cd naqshkaar-dashboardrontend
+npm install
+npm run build        # about 30 s
+```
+Open **http://localhost:8100** and sign in with an admin key (see Keys). You stay signed in on that
+browser for 7 days; revoking the key signs it out at once.
+
+| Page | What you do there |
+|---|---|
+| **Catalogue** | Every scraped product. Filter by category, 3D state or review; the cards at the top are filters too. **Columns** shows any field in the table. Click a row (or Enter) for everything: pictures, size and where it came from, review issues with the command that fixes each, the 3D model, the store's specification. |
+| **Generate 3D** | Products without a model are listed first. Pick an engine and the pictures, then **Generate**. TRELLIS.2 uses one picture, so choosing another switches to it. The page warns before you start if the size is only an estimate or no worker is online. The model appears with a pink box of the product's real size. |
+| **Jobs** | Every job, live. Cancel a running one, run a finished one again, read its log. |
+
+The header always shows whether a GPU worker is online: jobs queue either way, but only run when a
+worker for their engine is connected.
+
+Changing the UI: `npm run dev` serves it on http://localhost:5173 with live reload (the API stays on
+8100); `npm test` runs its unit tests.
 
 ## Keys
 

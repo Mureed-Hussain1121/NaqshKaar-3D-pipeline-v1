@@ -1,0 +1,98 @@
+// The one place that talks to the backend. Same origin, so the HttpOnly session cookie goes along by
+// itself; every change also sends X-Dashboard: 1, which the backend demands (CSRF protection).
+import type {
+  Category, Engine, Job, Page, ProductDetail, ProductSummary, Stats, Worker,
+} from "./types";
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (method !== "GET") headers["X-Dashboard"] = "1";
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers,
+      credentials: "same-origin",
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError(0, "The dashboard server cannot be reached. Is it running?");
+  }
+  if (response.status === 204) return undefined as T;
+  const text = await response.text();
+  const data = text ? safeJson(text) : null;
+  if (!response.ok) {
+    throw new ApiError(response.status, describe(data) ?? `${response.status} ${response.statusText}`);
+  }
+  return data as T;
+}
+
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+/** FastAPI errors: {"detail": "..."} or {"detail": [{"msg": ...}, ...]}. */
+function describe(data: unknown): string | null {
+  if (data && typeof data === "object" && "detail" in data) {
+    const detail = (data as { detail: unknown }).detail;
+    if (typeof detail === "string") return detail;
+    if (Array.isArray(detail)) return detail.map((d) => (d as { msg?: string }).msg ?? String(d)).join("; ");
+  }
+  return typeof data === "string" && data.length < 300 ? data : null;
+}
+
+export interface ProductQuery {
+  search?: string;
+  category?: string | null;
+  status_3d?: string | null;
+  needs_review?: boolean;
+  include_inactive?: boolean;
+  sort?: string;
+  descending?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+function query(params: object): string {
+  const q = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "" || value === false) continue;
+    q.set(key, String(value));
+  }
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
+export const api = {
+  signIn: (key: string) => request<{ name: string }>("POST", "/api/session", { key }),
+  whoAmI: () => request<{ name: string | null }>("GET", "/api/session"),
+  signOut: () => request<void>("DELETE", "/api/session"),
+
+  products: (q: ProductQuery) => request<Page<ProductSummary>>("GET", `/api/products${query(q)}`),
+  product: (id: number) => request<ProductDetail>("GET", `/api/products/${id}`),
+  categories: () => request<Category[]>("GET", "/api/categories"),
+  stats: () => request<Stats>("GET", "/api/stats"),
+
+  engines: () => request<Engine[]>("GET", "/api/engines"),
+  workers: () => request<Worker[]>("GET", "/api/workers"),
+  jobs: (q: { status?: string; product_id?: number; limit?: number; offset?: number }) =>
+    request<Page<Job>>("GET", `/api/jobs${query(q)}`),
+  job: (id: string) => request<Job>("GET", `/api/jobs/${id}`),
+  createJob: (body: {
+    product_id: number; engine: string; image_ids: number[];
+    params?: Record<string, unknown>; priority?: number;
+  }) => request<Job>("POST", "/api/jobs", body),
+  cancelJob: (id: string) => request<Job>("POST", `/api/jobs/${id}/cancel`),
+  retryJob: (id: string) => request<Job>("POST", `/api/jobs/${id}/retry`),
+};

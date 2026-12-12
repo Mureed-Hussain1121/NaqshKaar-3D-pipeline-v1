@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from naqshkaar_dashboard.models import GenerationEngine, GenerationJob, Worker
+from naqshkaar_dashboard.models import Asset, GenerationEngine, GenerationJob, Worker
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -17,10 +17,13 @@ def _num(value: Decimal | None) -> float | None:
     return float(value) if value is not None else None
 
 
-def job(j: GenerationJob, *, detail: bool = False) -> dict[str, Any]:
+def job(
+    j: GenerationJob, *, detail: bool = False, product_title: str | None = None
+) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": str(j.id),
         "product_id": j.product_id,
+        "product_title": product_title,
         "engine": j.engine_code,
         "status": j.status,
         "progress": j.progress,
@@ -83,4 +86,23 @@ def worker(w: Worker, online: bool) -> dict[str, Any]:
         "online": online,
         "first_seen_at": _iso(w.first_seen_at),
         "last_seen_at": _iso(w.last_seen_at),
+    }
+
+
+def asset(a: Asset) -> dict[str, Any]:
+    return {
+        "id": str(a.id),
+        "product_id": a.product_id,
+        "job_id": str(a.job_id) if a.job_id else None,
+        "engine": a.engine_code,
+        "status": a.status,
+        "size_bytes": a.size_bytes,
+        "target_dimensions_cm": {
+            "width": _num(a.target_width_cm),
+            "depth": _num(a.target_depth_cm),
+            "height": _num(a.target_height_cm),
+        },
+        "runtime_meta": a.runtime_meta,
+        "file_url": f"/api/assets/{a.id}/file",
+        "created_at": _iso(a.created_at),
     }

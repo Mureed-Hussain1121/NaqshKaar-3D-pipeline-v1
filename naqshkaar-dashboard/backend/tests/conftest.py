@@ -29,7 +29,7 @@ from naqshkaar_dashboard.models import ApiKey, GenerationEngine
 from naqshkaar_dashboard.security import display_prefix, generate_key, hash_key
 
 STUDIO_TABLES = (
-    "studio.assets, studio.job_inputs, studio.generation_jobs, studio.workers, "
+    "studio.sessions, studio.assets, studio.job_inputs, studio.generation_jobs, studio.workers, "
     "studio.engines, studio.api_keys"
 )
 STUB_TABLES = "public.product_images, public.products, public.categories, public.stores"
@@ -153,6 +153,7 @@ def env(db, test_url, tmp_path, monkeypatch) -> Iterator[None]:
     monkeypatch.setenv("DATABASE_URL", test_url)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HOUSEKEEPING_SECONDS", "0")
+    monkeypatch.setenv("FRONTEND_DIST", str(tmp_path / "dist"))  # no built UI unless a test makes one
     get_settings.cache_clear()
     get_engine.cache_clear()
     yield

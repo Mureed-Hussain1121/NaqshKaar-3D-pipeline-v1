@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     image_timeout_seconds: float = 30.0
     max_input_image_mb: int = 25
 
+    # The web UI
+    frontend_dist: Path = BACKEND_ROOT.parent / "frontend" / "dist"
+    session_days: int = 7  # how long a sign-in lasts
+
 
 @lru_cache
 def get_settings() -> Settings:

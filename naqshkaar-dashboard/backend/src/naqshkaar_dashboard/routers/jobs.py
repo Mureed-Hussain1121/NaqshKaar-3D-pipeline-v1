@@ -11,14 +11,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from naqshkaar_dashboard import images, serializers
+from naqshkaar_dashboard import images, scraper, serializers
 from naqshkaar_dashboard.db import get_db
-from naqshkaar_dashboard.deps import image_client, require_key, storage_dep
+from naqshkaar_dashboard.deps import image_client, require_admin, storage_dep
 from naqshkaar_dashboard.models import JOB_STATUSES, GenerationEngine, GenerationJob, Worker
 from naqshkaar_dashboard.services import jobs
 from naqshkaar_dashboard.storage import Storage
 
-router = APIRouter(prefix="/api", tags=["jobs"], dependencies=[Depends(require_key("admin"))])
+router = APIRouter(prefix="/api", tags=["jobs"], dependencies=[Depends(require_admin)])
 
 
 class JobCreate(BaseModel):
@@ -83,12 +83,28 @@ def list_jobs(
     rows = db.scalars(
         stmt.order_by(GenerationJob.created_at.desc()).limit(limit).offset(offset)
     ).all()
-    return {"total": total, "items": [serializers.job(j) for j in rows]}
+    titles = _titles(db, {j.product_id for j in rows})
+    return {
+        "total": total,
+        "items": [serializers.job(j, product_title=titles.get(j.product_id)) for j in rows],
+    }
+
+
+def _titles(db: Session, product_ids: set[int]) -> dict[int, str]:
+    if not product_ids:
+        return {}
+    rows = db.execute(
+        select(scraper.products.c.id, scraper.products.c.title).where(
+            scraper.products.c.id.in_(product_ids)
+        )
+    )
+    return dict(rows.tuples().all())
 
 
 @router.get("/jobs/{job_id}")
 def get_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
-    return serializers.job(_job_or_404(db, job_id), detail=True)
+    job = _job_or_404(db, job_id)
+    return serializers.job(job, detail=True, product_title=_titles(db, {job.product_id}).get(job.product_id))
 
 
 @router.post("/jobs/{job_id}/cancel")

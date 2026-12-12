@@ -234,3 +234,16 @@ class Asset(Base):
     )
 
     job: Mapped[GenerationJob | None] = relationship(back_populates="asset", lazy="selectin")
+
+
+class DashboardSession(Base):
+    """A browser signed in with an admin key. The browser holds only a random token in an HttpOnly
+    cookie; this table holds its hash. Revoking the admin key ends its sessions at once."""
+
+    __tablename__ = "sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    api_key_id: Mapped[int] = mapped_column(ForeignKey("studio.api_keys.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = _now()
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
