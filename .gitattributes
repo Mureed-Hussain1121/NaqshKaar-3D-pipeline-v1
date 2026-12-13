@@ -1,0 +1,4 @@
+# Scripts and Docker files run on Linux (the GPU machine): always LF line endings.
+*.sh text eol=lf
+Dockerfile* text eol=lf
+*.yml text eol=lf

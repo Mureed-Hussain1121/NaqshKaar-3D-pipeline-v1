@@ -30,7 +30,7 @@ def supa(app):
 
 
 def checked_model(client, A, W, product, extents=(1.0, 0.6, 0.6)) -> str:
-    queue(client, A, product)
+    queue(client, A, product, engine="trellis2")  # a real engine: mock models are never published
     job = claim(client, W)
     response = client.post(f"/api/worker/jobs/{job['job_id']}/result", headers=W,
                            data={"worker_id": WORKER["worker_id"]}, files={"file": ("m.glb", box_glb(extents))})
@@ -119,7 +119,8 @@ def test_publishing_uploads_both_files_and_writes_exactly_naqshkaars_columns(cli
     assert glb[:4] == b"glTF" and glb_type == "model/gltf-binary"
     assert webp[:4] == b"RIFF" and webp[8:12] == b"WEBP" and webp_type == "image/webp"
     [row] = supa.rows
-    assert set(row) - {"id", "created_at"} == NAQSHKAAR_COLUMNS  # nothing Naqshkaar does not expect
+    assert set(row) - {"id", "created_at", "updated_at"} == NAQSHKAAR_COLUMNS  # nothing Naqshkaar does not expect
+    assert row["updated_at"]  # set by us, not left to a database default
     assert (row["name"], row["category"], row["retailer"], row["brand"]) == ("Billy 2 Seater Sofa", "sofas", "Habitt", None)
     assert (row["width"], row["depth"], row["height"], row["dimension_unit"]) == (119.4, 71.1, 71.1, "cm")
     assert (row["model_format"], row["is_active"], row["currency"], row["price"]) == ("glb", True, "PKR", 1000.0)
@@ -218,3 +219,14 @@ def test_the_overview_says_what_each_approved_product_needs(client, A, W, make_p
     publish(client, A, ready["id"])
     states = {i["title"]: i["state"] for i in client.get("/api/publish", headers=A).json()["items"]}
     assert states["Ready"] == "published"
+
+
+def test_a_model_from_the_mock_test_engine_is_never_published(client, A, W, make_product, db, supa):
+    """Boxes from the test engine must not reach Naqshkaar even if someone approved one."""
+    product = make_product()
+    approved_model(client, A, W, product)
+    with db.begin() as conn:
+        conn.execute(text("UPDATE studio.assets SET engine_code = 'mock'"))
+    result = publish(client, A, product["id"])
+    assert result["status"] == "skipped" and "mock test engine" in result["message"]
+    assert supa.files == {} and supa.rows == []

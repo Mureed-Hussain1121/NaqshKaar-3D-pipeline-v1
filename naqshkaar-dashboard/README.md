@@ -16,6 +16,20 @@ catalogue scraper ──► PostgreSQL  schema public  (products, picture links)
           unchanged)
 ```
 
+## Going live (once)
+
+1. **Dashboard:** `backend\.venv\Scripts\naqshkaar-dashboard create-key "your name" --scope admin`,
+   then `naqshkaar-dashboard serve --host 0.0.0.0 --port 8100`, open http://localhost:8100 and sign in.
+   Allow port 8100 through the firewall if the GPU worker is on another machine (see the GPU guide).
+2. **Supabase:** put the service-role key in `backend/.env` (`SUPABASE_SERVICE_KEY=`), run
+   `docs/supabase/001_publish_support.sql` in the SQL Editor (recommended), then `naqshkaar-dashboard supabase-check`.
+3. **GPU worker:** follow [docs/GPU_WORKER_SETUP.md](docs/GPU_WORKER_SETUP.md) on the GPU machine
+   (give its agent that file, a worker key and the dashboard's address).
+4. **First product:** Generate 3D -> TRELLIS.2 -> review -> approve -> Publish -> Preview -> Publish.
+   Check it appears in Naqshkaar.
+
+Models made by the **mock** test engine can never be published.
+
 ## Status (Phase 4)
 
 Done: web UI (catalogue, 3D generation, jobs, publish), job queue, worker protocol, automatic model

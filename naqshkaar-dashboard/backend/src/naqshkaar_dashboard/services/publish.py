@@ -104,6 +104,9 @@ def blockers(db: Session, storage: Storage, product_id: int) -> tuple[list[str],
     asset = approved_asset(db, product_id)
     if asset is None:
         reasons.append("No approved model yet.")
+    elif asset.engine_code == "mock":
+        # The test engine builds a textured box. It must never reach Naqshkaar, whoever approved it.
+        reasons.append("The model was made by the mock test engine: generate it with a real engine.")
     elif _dims_changed(db, asset):
         reasons.append("The size changed after the model was approved: check the model again.")
     elif not asset.fit_path or not storage.exists(asset.fit_path):
@@ -223,10 +226,13 @@ def publish_product(
         uploaded.append(model_path)
         supabase.upload(thumbnail_path, thumbnail, "image/webp")
         uploaded.append(thumbnail_path)
+        # updated_at is sent on insert too: the live table fills it by default today, but publishing
+        # should not depend on a default someone could change.
+        stamp = {"updated_at": now_utc().isoformat()}
         if existing:
-            saved = supabase.update(str(existing["id"]), {**row, "updated_at": now_utc().isoformat()})
+            saved = supabase.update(str(existing["id"]), {**row, **stamp})
         else:
-            saved = supabase.insert(row)
+            saved = supabase.insert({**row, **stamp})
     except (SupabaseError, images.ImageFetchError) as exc:
         try:
             supabase.delete(uploaded)  # no orphans in Storage
