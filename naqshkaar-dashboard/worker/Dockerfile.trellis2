@@ -1,0 +1,33 @@
+# The Naqshkaar 3D worker, layered on YOUR existing TRELLIS.2 image. TRELLIS.2 is not reinstalled:
+# this only adds the small worker program (naqshkaar-catalogue-studio/generator) that connects to the
+# dashboard, takes jobs and runs TRELLIS.2 on them.
+#
+# Build from the repository root (the folder that contains naqshkaar-dashboard/):
+#   docker build -f naqshkaar-dashboard/worker/Dockerfile.trellis2 \
+#     --build-arg BASE_IMAGE=<your TRELLIS.2 image> \
+#     --build-arg PYTHON=<the python inside it that can import trellis2> \
+#     --build-arg TRELLIS2_REPO=<the TRELLIS.2 folder inside it> \
+#     -t naqshkaar-worker-trellis2 .
+# inspect_image.sh finds PYTHON and TRELLIS2_REPO for you. docker-compose.yml does all of this.
+
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+ARG PYTHON=python
+ARG TRELLIS2_REPO=/workspace/TRELLIS.2
+
+COPY naqshkaar-catalogue-studio/generator /opt/naqshkaar-generator
+# pip's default "only if needed" strategy leaves the image's own packages (torch, numpy ...) as they are.
+RUN "${PYTHON}" -m pip install --no-cache-dir /opt/naqshkaar-generator \
+ && "${PYTHON}" -c "import naqshkaar_generator; print('naqshkaar worker installed')"
+
+ENV NAQSHKAAR_PYTHON=${PYTHON} \
+    TRELLIS2_REPO=${TRELLIS2_REPO} \
+    ENGINES=trellis2 \
+    WORK_DIR=/tmp/naqshkaar-work \
+    GPU_LOCK_FILE=/tmp/naqshkaar-gpu.lock \
+    PYTHONUNBUFFERED=1
+
+# The base image may start something of its own (a demo app, a shell); this image runs the worker.
+ENTRYPOINT []
+CMD ["sh", "-c", "exec \"$NAQSHKAAR_PYTHON\" -m naqshkaar_generator"]

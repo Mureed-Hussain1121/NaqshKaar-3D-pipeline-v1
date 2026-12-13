@@ -1,0 +1,32 @@
+# The TRELLIS.2 worker on the GPU machine. Needs Docker with the NVIDIA Container Toolkit.
+#   1. cp naqshkaar-dashboard/worker/.env.example naqshkaar-dashboard/worker/.env   and fill it in
+#   2. docker compose -f naqshkaar-dashboard/worker/docker-compose.yml up -d --build
+#   3. docker compose -f naqshkaar-dashboard/worker/docker-compose.yml logs -f
+services:
+  trellis2-worker:
+    build:
+      context: ../..
+      dockerfile: naqshkaar-dashboard/worker/Dockerfile.trellis2
+      args:
+        BASE_IMAGE: ${TRELLIS2_BASE_IMAGE:?set TRELLIS2_BASE_IMAGE in worker/.env}
+        PYTHON: ${TRELLIS2_PYTHON:-python}
+        TRELLIS2_REPO: ${TRELLIS2_REPO:-/workspace/TRELLIS.2}
+    image: naqshkaar-worker-trellis2
+    restart: unless-stopped
+    environment:
+      STUDIO_URL: ${STUDIO_URL:?set STUDIO_URL in worker/.env}
+      STUDIO_API_KEY: ${STUDIO_API_KEY:?set STUDIO_API_KEY in worker/.env}
+      WORKER_ID: ${WORKER_ID:-gpu-trellis2}
+      ENGINES: ${ENGINES:-trellis2}
+      TRELLIS2_MODEL: ${TRELLIS2_MODEL:-microsoft/TRELLIS.2-4B}
+    volumes:
+      # Model weights survive restarts. A new named volume starts as a copy of what the image already
+      # has at that path, so weights baked into your image are kept, not downloaded again.
+      - hf-cache:${HF_CACHE_DIR:-/root/.cache/huggingface}
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+
+volumes:
+  hf-cache:

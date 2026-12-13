@@ -76,6 +76,13 @@ naqshkaar-dashboard revoke-key <id>
 A key is printed **once**; only its hash is stored. Worker keys cannot administer; admin keys cannot
 pose as workers.
 
+## The TRELLIS.2 worker on the GPU machine
+
+`worker/` layers the worker program on your **existing** TRELLIS.2 Docker image (no reinstall):
+`Dockerfile.trellis2`, `docker-compose.yml`, `.env.example`, and `inspect_image.sh`, which finds the
+Python and TRELLIS.2 folder inside the image. Step-by-step instructions, written for the agent on the
+GPU machine: **[docs/GPU_WORKER_SETUP.md](docs/GPU_WORKER_SETUP.md)**.
+
 ## Connecting a worker
 
 On the worker machine (the v1 generator package, unchanged):
