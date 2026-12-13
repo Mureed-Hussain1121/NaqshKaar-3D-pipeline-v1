@@ -31,7 +31,6 @@ one GLB. The dashboard does everything else (scaling to real size, checks, revie
 
 | What | How the owner gets it |
 |---|---|
-| This repository | `git bundle create naqshkaar-3d.bundle --all` on the dashboard machine, copy the file over, then `git clone naqshkaar-3d.bundle naqshkaar-3d` (or a git remote they choose) |
 | The dashboard address | On the dashboard machine: `ipconfig` -> IPv4 address. The URL is `http://<that IP>:8100` |
 | A worker key | On the dashboard machine: `naqshkaar-dashboard create-key "gpu machine" --scope worker` |
 | The TRELLIS.2 image name | `docker images` on this machine (ask the owner which one works) |
@@ -42,6 +41,13 @@ The owner must also start the dashboard so other machines can reach it:
 `New-NetFirewallRule -DisplayName "Naqshkaar dashboard" -Direction Inbound -Protocol TCP -LocalPort 8100 -Action Allow -Profile Private`
 
 ## Steps
+
+**0. Get the code** (from GitHub; private repositories need the owner's GitHub sign-in on this machine):
+```sh
+git clone https://github.com/faiqahmed493/NaqshKaar-3D-pipeline-v1.git
+cd NaqshKaar-3D-pipeline-v1
+```
+Later, to take the owner's updates: `git pull`, then rebuild the worker (step 5's `up -d --build`).
 
 Run everything from the repository root (the folder that contains `naqshkaar-dashboard/`).
 
