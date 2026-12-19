@@ -131,12 +131,21 @@ def auto_quarter_turn(extent_x: float, extent_z: float, width: float, depth: flo
     return 90 if abs(native + target) < abs(native - target) else 0
 
 
+def best_quarter_turn(lo: np.ndarray, hi: np.ndarray, *, width: float, depth: float, height: float) -> int:
+    """The quarter turn that needs the least stretching. Too close to call (a square footprint): none."""
+    straight = plan_fit(lo, hi, width=width, depth=depth, height=height, yaw_deg=0).distortion
+    turned = plan_fit(lo, hi, width=width, depth=depth, height=height, yaw_deg=90).distortion
+    return 90 if turned < straight * 0.98 else 0
+
+
 @dataclass
 class FitPlan:
     matrix: np.ndarray  # row-major 4x4: yaw, then floor/centre, then scale
-    factors: dict[str, float]  # per axis
+    factors: dict[str, float]  # per axis: even * correction
     distortion: float  # max(factor) / min(factor): 1.0 = proportions already right
     yaw_deg: int
+    even: float  # the same scale on every axis, as close to the product as possible
+    correction: dict[str, float]  # what is left per axis to reach the exact listed size
 
 
 def plan_fit(lo: np.ndarray, hi: np.ndarray, *, width: float, depth: float, height: float, yaw_deg: int) -> FitPlan:
@@ -150,12 +159,31 @@ def plan_fit(lo: np.ndarray, hi: np.ndarray, *, width: float, depth: float, heig
     sx, sy, sz = width / extent[0], height / extent[1], depth / extent[2]
     scale = np.diag([sx, sy, sz, 1.0])
     factors = {"width": float(sx), "height": float(sy), "depth": float(sz)}
+    even = math.sqrt(max(factors.values()) * min(factors.values()))  # shares the stretch over both ends
     return FitPlan(
         scale @ translate @ yaw_matrix(yaw_deg),
         factors,
         float(max(factors.values()) / min(factors.values())),
         yaw_deg % 360,
+        even,
+        {axis: factor / even for axis, factor in factors.items()},
     )
+
+
+def without_metal(gltf: dict) -> dict:
+    """A copy whose materials are not metal. Nothing else changes: colours, roughness and textures stay."""
+    out = json.loads(json.dumps(gltf))
+    for material in out.get("materials", []):
+        material.setdefault("pbrMetallicRoughness", {})["metallicFactor"] = 0.0
+    return out
+
+
+PACKED = {"KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_mesh_quantization", "EXT_texture_webp"}
+
+
+def is_packed(gltf: dict) -> bool:
+    """Compressed in a way trimesh cannot read: it has to be unpacked before it can be measured."""
+    return bool(PACKED & set(gltf.get("extensionsUsed", [])))
 
 
 def floor_and_centre(lo: np.ndarray, hi: np.ndarray, yaw_deg: int) -> np.ndarray:

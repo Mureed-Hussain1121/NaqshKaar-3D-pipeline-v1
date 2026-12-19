@@ -1,0 +1,52 @@
+"""Calls webmodel/web.mjs (glTF-Transform on Node): makes the light file the app loads, or unpacks a compressed one.
+
+Node does this part because the tools that simplify without tearing textures, and write Draco and WebP, live there.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from naqshkaar_dashboard.config import get_settings
+
+
+class WebModelError(Exception):
+    """The light file could not be made. The message says what to do about it."""
+
+
+def build(data: bytes) -> tuple[bytes, dict[str, Any]]:
+    """The fitted model made light. Also what was measured on the written file: triangles, bytes, min, max, textures."""
+    s = get_settings()
+    return _run("web", data, "--triangles", s.web_triangles, "--texture", s.web_texture_px)
+
+
+def decode(data: bytes) -> bytes:
+    """The same model without Draco, quantization or WebP, so it can be measured here."""
+    return _run("decode", data)[0]
+
+
+def _run(mode: str, data: bytes, *options: object) -> tuple[bytes, dict[str, Any]]:
+    tool: Path = get_settings().webmodel_dir / "web.mjs"
+    node = shutil.which("node")
+    if node is None:
+        raise WebModelError("Node.js is not installed (version 20 or later): install it, then press Check again.")
+    if not (tool.parent / "node_modules").is_dir():
+        raise WebModelError("The model tool is not installed: run `npm ci` in naqshkaar-dashboard/webmodel, then press Check again.")
+    with tempfile.TemporaryDirectory(prefix="webmodel-") as folder:
+        source, target = Path(folder) / "in.glb", Path(folder) / "out.glb"
+        source.write_bytes(data)
+        try:
+            done = subprocess.run(  # noqa: S603 - our own script, no shell
+                [node, str(tool), mode, str(source), str(target), *map(str, options)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+            )  # fmt: skip
+        except subprocess.TimeoutExpired as exc:
+            raise WebModelError("making the light file took more than 5 minutes") from exc
+        if done.returncode != 0:
+            raise WebModelError((done.stderr.strip().splitlines() or ["the model tool failed"])[0][:500])
+        return target.read_bytes(), json.loads(done.stdout.strip().splitlines()[-1])
