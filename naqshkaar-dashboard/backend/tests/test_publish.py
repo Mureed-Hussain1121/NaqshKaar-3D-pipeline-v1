@@ -230,3 +230,11 @@ def test_a_model_from_the_mock_test_engine_is_never_published(client, A, W, make
     result = publish(client, A, product["id"])
     assert result["status"] == "skipped" and "mock test engine" in result["message"]
     assert supa.files == {} and supa.rows == []
+
+
+def test_tests_can_never_reach_the_live_project(env):
+    from naqshkaar_dashboard.config import get_settings
+
+    assert get_settings().supabase_service_key == "" and get_settings().supabase_url == ""
+    with pytest.raises(AssertionError, match="a test tried to reach"):
+        Supabase("https://live.supabase.co", KEY, "b", "products").sample_row()

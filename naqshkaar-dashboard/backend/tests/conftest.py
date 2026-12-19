@@ -144,6 +144,32 @@ def store() -> FakeStore:
     return FakeStore()
 
 
+# ------------------------------------------------------------------------------ never the live project
+
+
+@pytest.fixture(autouse=True)
+def no_live_supabase(monkeypatch) -> Iterator[None]:
+    """backend/.env may hold the real SERVICE-ROLE key. A test once published a fake sofa with it.
+    Environment variables win over .env, so blank ones hide the key from every test; and a client
+    without a fake transport cannot send anything even if a key gets through."""
+    from naqshkaar_dashboard import supabase
+
+    monkeypatch.setenv("SUPABASE_URL", "")
+    monkeypatch.setenv("SUPABASE_SERVICE_KEY", "")
+    real_init = supabase.Supabase.__init__
+
+    def guarded(self, url, key, bucket, table, transport=None):
+        def refuse(request: httpx.Request) -> httpx.Response:
+            raise AssertionError(f"a test tried to reach {request.url.host}")
+
+        real_init(self, url, key, bucket, table, transport or httpx.MockTransport(refuse))
+
+    monkeypatch.setattr(supabase.Supabase, "__init__", guarded)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 # ------------------------------------------------------------------------------ the app
 
 
