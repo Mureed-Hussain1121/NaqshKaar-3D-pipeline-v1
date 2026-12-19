@@ -2,6 +2,9 @@
 
 An adapter turns the job's input images into ONE GLB file in glTF convention
 (+Y up, metres not required: the studio rescales to the recorded W × D × H).
+A protocol 2 job asks for several candidates: generate() is then called once per candidate, with another seed
+and its number in ctx.candidate. The input is the cut-out of the product (RGBA): use its transparency, do not remove
+the background again.
 Heavy libraries are imported inside load()/generate(), so a worker can start in
 an environment that only has the engines it is asked to run.
 """
@@ -39,7 +42,9 @@ class JobContext:
     inputs: list[InputImage]
     work_dir: Path
     target_dimensions_m: dict[str, float | None] | None = None
-    product: dict[str, Any] = field(default_factory=dict)
+    product: dict[str, Any] = field(default_factory=dict)  # name, category; protocol 2 also material and color
+    candidate: int = 0
+    limits: dict[str, Any] = field(default_factory=dict)  # protocol 2: what the dashboard accepts
     report: Callable[[float | None, str | None], None] = lambda p, m: None
     cancel_event: threading.Event = field(default_factory=threading.Event)
 
@@ -55,8 +60,10 @@ class JobContext:
 
 @dataclass
 class EngineResult:
-    glb_path: Path
+    glb_path: Path  # the master: full detail
     meta: dict[str, Any] = field(default_factory=dict)
+    web_path: Path | None = None  # optional light file of the same model at the same scale; else the dashboard makes it
+    scores: dict[str, Any] = field(default_factory=dict)  # optional: what the engine thinks of it
 
 
 class Engine(ABC):

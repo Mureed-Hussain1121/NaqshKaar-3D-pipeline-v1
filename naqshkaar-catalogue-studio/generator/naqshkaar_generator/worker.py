@@ -3,6 +3,8 @@
     STUDIO_URL=http://localhost:8000 STUDIO_API_KEY=nqk_... ENGINES=trellis python -m naqshkaar_generator
 
 Per job: download inputs (signed URLs) → run the engine → upload one GLB.
+A protocol 2 job asks for several candidates: each is uploaded as soon as it is made, then the job is completed. If the
+worker stops half way, the next attempt carries on with the candidates that are missing.
 A heartbeat thread keeps the job alive while the model runs and passes on
 cancellation from the studio. GPU_LOCK_FILE stops two workers on the same
 machine from loading models into one GPU at the same time.
@@ -140,21 +142,20 @@ class Worker:
             hb.start()
             ctx = JobContext(job_id=job_id, params=dict(job.get("params") or {}), inputs=inputs, work_dir=work,
                              target_dimensions_m=job.get("target_dimensions_m"), product=job.get("product") or {},
-                             report=report, cancel_event=cancel)
+                             report=report, cancel_event=cancel, limits=dict(job.get("limits") or {}))
             ctx.step(3, f"loading {code}")
             self._ensure_loaded(eng)
+            if job.get("protocol", 1) >= 2:
+                self._run_candidates(job, eng, ctx, report)
+                stop.set()
+                self.client.progress(job_id, 99, "\n".join(lines) or None)
+                self.client.complete(job_id, self._meta({}, started))
+                log.info("[%s] done (%.0fs)", job_id[:8], time.time() - started)
+                return
             result = eng.generate(ctx)
             if not result.glb_path.exists() or result.glb_path.stat().st_size == 0:
                 raise RuntimeError("engine produced no GLB file")
-            meta = {**result.meta, "seconds": round(time.time() - started, 1), "worker_version": __version__,
-                    **{k: v for k, v in self.gpu.items() if k != "hostname"}}
-            try:
-                import torch
-                if torch.cuda.is_available():
-                    meta["peak_vram_gb"] = round(torch.cuda.max_memory_allocated() / 1024 ** 3, 2)
-                    torch.cuda.reset_peak_memory_stats()
-            except ImportError:
-                pass
+            meta = self._meta(result.meta, started)
             stop.set()
             self.client.progress(job_id, 99, "\n".join(lines) or None)
             self.client.result(job_id, result.glb_path, meta)
@@ -177,6 +178,55 @@ class Worker:
             stop.set()
             if not self.cfg.keep_work_files:
                 shutil.rmtree(work, ignore_errors=True)
+
+    def _meta(self, about: dict, started: float) -> dict:
+        meta = {**about, "seconds": round(time.time() - started, 1), "worker_version": __version__,
+                **{k: v for k, v in self.gpu.items() if k != "hostname"}}
+        try:
+            import torch
+            if torch.cuda.is_available():
+                meta["peak_vram_gb"] = round(torch.cuda.max_memory_allocated() / 1024 ** 3, 2)
+                torch.cuda.reset_peak_memory_stats()
+        except ImportError:
+            pass
+        return meta
+
+    def _run_candidates(self, job: dict, eng: Engine, ctx: JobContext, report) -> None:
+        """Make and upload each candidate. One that fails is left out, as long as another one works."""
+        job_id, count = job["job_id"], int(job["candidates"])
+        done = set(job.get("candidates_done") or [])
+        first_seed, problems = int(ctx.param("seed", 1)), []
+        folder = ctx.work_dir
+        for number in range(count):
+            if number in done:
+                report(None, f"candidate {number + 1} of {count}: kept from the last attempt")
+                continue
+            started = time.time()
+            ctx.candidate = number
+            ctx.params = {**ctx.params, "seed": first_seed + number}
+            ctx.work_dir = folder / f"candidate_{number}"
+            ctx.work_dir.mkdir(exist_ok=True)
+            share = 95 / count
+            ctx.report = lambda p, m, base=3 + number * share: report(
+                None if p is None else base + p * share / 100, m and f"candidate {number + 1} of {count}: {m}")  # noqa: B023
+            ctx.step(0, f"seed {first_seed + number}")
+            try:
+                result = eng.generate(ctx)
+                if not result.glb_path.exists() or result.glb_path.stat().st_size == 0:
+                    raise RuntimeError("engine produced no GLB file")
+            except (JobCancelled, EngineUnavailable):
+                raise
+            except Exception as exc:  # noqa: BLE001
+                if "out of memory" in str(exc).lower():
+                    raise  # the next candidate would fail the same way; the job is retried with the memory freed
+                problems.append(exc)
+                report(None, f"candidate {number + 1} of {count} failed: {exc}")
+                continue
+            self.client.candidate(job_id, number, result.glb_path, self._meta(result.meta, started), result.scores,
+                                  result.web_path)
+            done.add(number)
+        if not done:
+            raise problems[-1] if problems else RuntimeError("no candidate was made")
 
     def _fail(self, job_id: str, error: str, lines: list[str], retryable: bool) -> None:
         log.error("[%s] %s", job_id[:8], error)

@@ -1,4 +1,9 @@
-"""TRELLIS.2 (microsoft/TRELLIS.2, MIT). Single image, PBR textures, 24 GB GPU.
+"""TRELLIS.2 (microsoft/TRELLIS.2, MIT). Single image, PBR textures. 24 GB GPU for the largest pipeline; with 16 GB
+use pipeline_type "512" or "1024" (see docs/GPU_WORKER_SETUP.md).
+
+A protocol 2 job sends the product's cut-out with transparency. TRELLIS.2's own preprocessing keeps a picture that already
+has transparency as it is, so the background remover of the pipeline (whose licence does not allow commercial use in
+some versions) never runs.
 
 Setup (see generator/envs/trellis2.sh):
     TRELLIS2_REPO=/path/to/TRELLIS.2
@@ -44,6 +49,8 @@ class Trellis2Engine(Engine):
         seed = int(ctx.param("seed", 1))
         seed_everything(seed)
         image = Image.open(ctx.inputs[0].path)
+        if ctx.inputs[0].role == "cutout" and image.mode != "RGBA":
+            raise ValueError("the cut-out has no transparency: the dashboard must send RGBA")
         ctx.step(15, "trellis2: generating")
         kwargs = {"seed": seed}
         if ctx.param("pipeline_type"):

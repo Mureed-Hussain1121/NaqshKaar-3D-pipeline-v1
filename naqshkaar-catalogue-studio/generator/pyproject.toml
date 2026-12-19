@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "naqshkaar-generator"
-version = "1.0.0"
+version = "2.0.0"
 description = "Naqshkaar 3D generation worker: product images to GLB with open-source image-to-3D models"
 requires-python = ">=3.10"
 dependencies = [

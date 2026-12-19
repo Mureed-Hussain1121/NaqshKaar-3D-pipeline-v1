@@ -19,7 +19,7 @@ class StudioClient:
                                  headers={"X-API-Key": cfg.api_key, "User-Agent": f"naqshkaar-generator/{__version__}"})
 
     def _identity(self, engines: list[str], gpu: dict[str, Any]) -> dict[str, Any]:
-        return {"worker_id": self.cfg.worker_id, "engines": engines, "version": __version__,
+        return {"worker_id": self.cfg.worker_id, "engines": engines, "version": __version__, "protocol": 2,
                 "hostname": gpu.get("hostname"), "gpu_name": gpu.get("gpu_name"), "gpu_vram_gb": gpu.get("gpu_vram_gb")}
 
     def _post(self, path: str, **kw) -> httpx.Response:
@@ -58,6 +58,23 @@ class StudioClient:
         r = self._post(f"/api/worker/jobs/{job_id}/result",
                        data={"worker_id": self.cfg.worker_id, "meta": json.dumps(meta)},
                        files={"file": (glb.name, data, "model/gltf-binary")})
+        r.raise_for_status()
+        return r.json()
+
+    def candidate(self, job_id: str, number: int, glb: Path, meta: dict[str, Any], scores: dict[str, Any],
+                  web: Path | None = None) -> dict[str, Any]:
+        """Protocol 2: one candidate. Sending the same file again after a lost answer is harmless."""
+        files = {"file": (glb.name, glb.read_bytes(), "model/gltf-binary")}
+        if web is not None:
+            files["web"] = (web.name, web.read_bytes(), "model/gltf-binary")
+        r = self._post(f"/api/worker/jobs/{job_id}/candidates/{number}",
+                       data={"worker_id": self.cfg.worker_id, "meta": json.dumps(meta), "scores": json.dumps(scores)},
+                       files=files)
+        r.raise_for_status()
+        return r.json()
+
+    def complete(self, job_id: str, meta: dict[str, Any]) -> dict[str, Any]:
+        r = self._post(f"/api/worker/jobs/{job_id}/complete", json={"worker_id": self.cfg.worker_id, "meta": meta})
         r.raise_for_status()
         return r.json()
 
