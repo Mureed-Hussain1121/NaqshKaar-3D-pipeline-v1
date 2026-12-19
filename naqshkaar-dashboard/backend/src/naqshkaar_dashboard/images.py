@@ -15,7 +15,11 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 
 class ImageFetchError(Exception):
-    """The picture could not be downloaded or is not a usable image."""
+    """The picture could not be downloaded or is not a usable image. `status`: the store's answer, if any."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -30,7 +34,9 @@ def fetch(url: str, client: httpx.Client, max_bytes: int) -> bytes:
     try:
         with client.stream("GET", url) as response:
             if response.status_code != 200:
-                raise ImageFetchError(f"{url} answered HTTP {response.status_code}")
+                raise ImageFetchError(
+                    f"{url} answered HTTP {response.status_code}", response.status_code
+                )
             chunks, size = [], 0
             for chunk in response.iter_bytes():
                 size += len(chunk)
