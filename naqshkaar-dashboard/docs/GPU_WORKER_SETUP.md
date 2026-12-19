@@ -73,8 +73,9 @@ The owner must also start the dashboard so other machines can reach it:
 
 **0. Get the code** (from GitHub; private repositories need the owner's GitHub sign-in on this machine):
 ```sh
-git clone https://github.com/faiqahmed493/NaqshKaar-3D-pipeline-v1.git
+git clone https://github.com/Mureed-Hussain1121/NaqshKaar-3D-pipeline-v1.git
 cd NaqshKaar-3D-pipeline-v1
+git switch improve/review      # protocol 2 is on this branch until the owner has merged it into main
 ```
 Later, to take the owner's updates: `git pull`, then rebuild the worker (step 5's `up -d --build`).
 
@@ -133,7 +134,10 @@ naqshkaar-dashboard calibration            # which products were chosen; changes
 naqshkaar-dashboard calibration --queue    # puts them at the front of the queue
 ```
 
-Let all eight finish before making any more. Then look at them on the Review page and write down, per product: the stretch, the
+The command says which kinds have no product with a good size and picture yet (it ends with exit code 1 then) and queues the
+others. On 2026-12-20 the catalogue held 11 scraped products, so most kinds were still missing. Start with what there is.
+
+Let all that were queued finish before making any more. Then look at them on the Review page and write down, per product: the stretch, the
 colour distance, seconds and `peak_vram_gb`, and what is visibly wrong. Change **one** setting at a time (`pipeline_type`, then the
 number of candidates) and run the set again only if something is wrong in most of them. Only then start the rest.
 
