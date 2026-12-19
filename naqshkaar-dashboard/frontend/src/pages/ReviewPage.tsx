@@ -111,6 +111,11 @@ export default function ReviewPage() {
     if (candidateId === null && asset) setCandidateId(asset.id);
   }, [candidateId, asset]);
 
+  // Checked: ask for the list now, not at its next turn.
+  useEffect(() => {
+    if (index < 0 && away.data && !checking) void queryClient.invalidateQueries({ queryKey: ["review", only] });
+  }, [index, away.data, checking, only, queryClient]);
+
   const refresh = () => {
     for (const key of [["review"], ["flow"], ["products"], ["product"], ["stats"], ["publish"], ["jobs"]]) {
       void queryClient.invalidateQueries({ queryKey: key });
