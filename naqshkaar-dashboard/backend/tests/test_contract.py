@@ -126,6 +126,20 @@ def test_only_an_address_on_this_computer_is_a_stand_in(url, here):
     assert publish._is_this_computer(url) is here
 
 
+def test_publishing_again_does_nothing_until_something_changes(client, A, W, make_product, db, supa):  # noqa: F811
+    product = make_product()
+    approved_model(client, A, W, product)
+    send(client, A, product["id"])
+    writes = len([c for c in supa.calls if not c.startswith("GET")])
+    again = send(client, A, product["id"])
+    assert again["status"] == "skipped" and "nothing has changed" in again["message"]
+    assert len([c for c in supa.calls if not c.startswith("GET")]) == writes
+    with db.begin() as conn:
+        conn.execute(text("UPDATE public.products SET price = 999"))
+    assert send(client, A, product["id"])["message"] == "Updated." and supa.rows[0]["price"] == "999.00"
+    assert len(supa.rows) == 1
+
+
 # ---------------------------------------------------------------- the app's own check
 
 

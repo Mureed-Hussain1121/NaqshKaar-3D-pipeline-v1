@@ -288,6 +288,13 @@ def context(db: Session, product: Any) -> tuple[str, str | None, str]:
     return store or "", category, primary
 
 
+def _same_row(sent: dict[str, Any], row: dict[str, Any]) -> bool:
+    """Nothing but the time of the last price check differs (`publish-refresh` keeps that up to date)."""
+    return {k: v for k, v in sent.items() if k != "price_checked_at"} == {
+        k: v for k, v in row.items() if k != "price_checked_at"
+    }
+
+
 def publish_product(
     db: Session,
     storage: Storage,
@@ -335,6 +342,8 @@ def publish_product(
         return Result(product_id, "skipped",
                       "Supabase already has a row for this product that this dashboard did not create "
                       "(probably entered by hand). It was not overwritten.", row)  # fmt: skip
+    if existing and ours and ours.asset_id == asset.id and _same_row(ours.payload, row):
+        return Result(product_id, "skipped", "Already published, and nothing has changed.", row, model_path, thumbnail_path)
     if dry_run:
         action = "update its row" if existing else "add a new row"
         return Result(product_id, "dry_run", f"Would upload 2 files and {action}.", row, model_path, thumbnail_path)

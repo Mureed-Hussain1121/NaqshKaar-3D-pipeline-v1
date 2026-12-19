@@ -11,10 +11,12 @@ catalogue scraper ──► PostgreSQL  schema public  (products, picture links)
                           ▼
                   this dashboard ──► schema studio  (jobs, inputs, models)     ◄── owned by the dashboard
                           ▲  │
-         GPU worker  ─────┘  │  pulls jobs over HTTP with an API key, uploads one GLB
-         (v1 generator,      │  (the worker connects OUT; the GPU machine needs no open port)
-          unchanged)
+         GPU worker  ─────┘  │  pulls jobs over HTTP with an API key, uploads one or more GLBs
+         (the generator)     │  (the worker connects OUT; the GPU machine needs no open port)
 ```
+
+**New here? Read [docs/TEAM_GUIDE.md](docs/TEAM_GUIDE.md): setup, the weekly routine, and what to do when something fails.**
+On Windows `scripts\start.ps1` does the whole setup and starts the dashboard; `scripts\run.ps1` does every automatic step.
 
 ## Going live (once)
 
@@ -22,15 +24,15 @@ catalogue scraper ──► PostgreSQL  schema public  (products, picture links)
    then `naqshkaar-dashboard serve --host 0.0.0.0 --port 8100`, open http://localhost:8100 and sign in.
    Allow port 8100 through the firewall if the GPU worker is on another machine (see the GPU guide).
 2. **Supabase:** put the service-role key in `backend/.env` (`SUPABASE_SERVICE_KEY=`), run
-   `docs/supabase/001_publish_support.sql` in the SQL Editor (recommended), then `naqshkaar-dashboard supabase-check`.
+   `docs/supabase/002_catalogue_contract_v1.sql` in the SQL Editor (recommended), then `naqshkaar-dashboard supabase-check`.
 3. **GPU worker:** follow [docs/GPU_WORKER_SETUP.md](docs/GPU_WORKER_SETUP.md) on the GPU machine
    (give its agent that file, a worker key and the dashboard's address).
 4. **First product:** Generate 3D -> TRELLIS.2 -> review -> approve -> Publish -> Preview -> Publish.
    Check it appears in Naqshkaar.
 
-Models made by the **mock** test engine can never be published.
+Models made by the **mock** test engine can never be published to a real project.
 
-## Status (Phase 4)
+## Status
 
 Done: web UI (catalogue, 3D generation, jobs, publish), job queue, worker protocol, automatic model
 checks with lossless fitting to the real size, review (approve / reject / turn), and publishing to
@@ -76,7 +78,7 @@ browser for 7 days; revoking the key signs it out at once.
 The header always shows whether a GPU worker is online: jobs queue either way, but only run when a
 worker for their engine is connected.
 
-Changing the UI: `npm run dev` serves it on http://localhost:5173 with live reload (the API stays on
+Changing the UI: `npm run dev` serves it on http://localhost:5174 with live reload (the API stays on
 8100); `npm test` runs its unit tests.
 
 ## Keys
@@ -142,9 +144,9 @@ Phase 4). It never deletes scraper rows.
 ```powershell
 .venv\Scripts\python -m pytest
 ```
-58 tests on a separate database `<db>_dashboard_test` (tests refuse any name not ending in `_test`).
-`test_v1_worker.py` runs the real v1 worker code in-process; it is skipped unless the generator is
-installed: `pip install -e ..\..\naqshkaar-catalogue-studio\generator`.
+They use a separate database `<db>_dashboard_test` (tests refuse any name not ending in `_test`) and can reach neither the store
+nor Supabase. `test_v1_worker.py` runs the worker as it was before protocol 2, `test_protocol_v2.py` today's worker with the mock
+engine's faults; tests marked `node` run the real model tool. The pages: `npm test` and `npm run build` in `frontend`.
 
 ## Checking and review
 
@@ -153,9 +155,12 @@ When a worker uploads a model, the dashboard checks it within a few seconds:
 1. **Fit** it to the product's real W x D x H (metres, +Y up, standing on the floor, centred), turning
    it a quarter turn if its footprint is the wrong way round. Fitting is **lossless**: one root node with
    the transform is added; meshes, materials and textures are byte for byte the engine's.
-2. **Measure** the fitted file: every axis within max(5 mm, 1 %), proportions stretched at most x1.5
-   (warning above x1.15), self-contained, opens again. Heavy models (300k+ triangles, 25+ MB) get a warning.
-3. A model that passes waits **for your review** (Generate 3D page or the product dialog). Approving asks
+2. **Measure** the fitted file: every axis within max(5 mm, 1 %); proportions stretched at most ×1.08, or up to ×1.15 after a person
+   compared both shapes; only metal looks like metal (a fabric marked as metal is put right); no loose pieces or built-in floor;
+   colours like the photo's; a sharp texture; self-contained; opens again.
+3. Make the **light file** the app loads (`webmodel/`): 60k to 100k triangles, 2K WebP, Draco, about 1 to 5 MB, never over 15 MB.
+   Its vertices are in metres with plain float bounds, because the app's server reads the size from them.
+4. A model that passes waits **for your review** (Generate 3D page or the product dialog). Approving asks
    you to confirm what the checks cannot see: the right product, nothing extra built in (walls, rugs),
    right way up, front facing the pink "front" label. **Turn 90 / 180** fixes orientation; **Check again**
    re-measures after the product's size changed.
@@ -168,16 +173,18 @@ the 3D side). If the store's size changes later, the model becomes **stale** and
 One-time setup:
 1. Supabase -> Project Settings -> API: copy the **service_role** key into `backend/.env` as
    `SUPABASE_SERVICE_KEY=...` (`SUPABASE_URL` is already set). Never commit it or paste it in a chat.
-2. Recommended: run `docs/supabase/001_publish_support.sql` in the Supabase SQL Editor (additive only:
-   a unique index on `product_url`, and three optional columns). Then `SUPABASE_EXTRA_COLUMNS=true`.
+2. Recommended: run `docs/supabase/002_catalogue_contract_v1.sql` in the Supabase SQL Editor (additive only; it includes 001).
+   New columns are used as soon as they exist.
 3. `naqshkaar-dashboard supabase-check` must say all columns present and the bucket readable.
 
-Publishing a product uploads `models/<category>/<handle>-<version>.glb` (the fitted model) and
+Publishing a product uploads `models/<category>/<handle>-<version>.glb` (the light file) and
 `thumbnails/<category>/<handle>-<version>.webp` (the store's main picture), then adds or updates its row
-in `products` with exactly the columns of Naqshkaar's handover document. Categories map through
-`backend/config/supabase.yaml`.
+in `products` as contract v1 says (`contract/catalogue-product/v1`, the same files in all three repositories):
+the app's own category names, prices and sizes as decimal text. Before anything is uploaded the row is checked
+against the contract and the file is read by Naqshkaar's own code (`APP_REPO`).
 
 Rules that keep Naqshkaar safe:
+- a product the scraper still has a question about, or whose category the app does not know, is not published;
 - only **approved** models fitted to the product's **current** size;
 - a size **estimated** from the category is never published (set the real one with the scraper's
   `set-dimensions`);
