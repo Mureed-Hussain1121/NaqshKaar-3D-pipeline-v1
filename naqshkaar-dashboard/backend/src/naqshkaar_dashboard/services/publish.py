@@ -119,6 +119,16 @@ def our_publication(db: Session, product_id: int) -> Publication | None:
     )
 
 
+def file_sha256(asset: Asset) -> str | None:
+    """The checksum of the light file, written by the check that made it."""
+    return (asset.metrics or {}).get("web_sha256")
+
+
+def is_current(ours: Publication | None, asset: Asset) -> bool:
+    """The app has exactly this model. The same model turned, or fitted to a new size, is another file."""
+    return ours is not None and ours.asset_id == asset.id and ours.model_sha256 == file_sha256(asset)
+
+
 # What the scraper still wants a person to look at, in words. An unknown code blocks too, shown as it is.
 REVIEW_REASONS = {
     "variant_picture_unknown": "It is not certain which picture shows this colour or size: choose it on the product's page.",
@@ -194,7 +204,7 @@ def blockers(db: Session, storage: Storage, product_id: int) -> tuple[list[str],
     elif _dims_changed(db, asset):
         reasons.append("The size changed after the model was approved: check the model again.")
     elif not asset.web_path or not storage.exists(asset.web_path):
-        reasons.append("The light model file is missing: check the model again.")
+        reasons.append("The light model file is missing: press Check again on the product's page, then approve it.")
     category = category_slug(db, product["category_id"])
     reasons += [i.message for i in product_issues(product, category, pictures.all_of(db, product_id))]
     primary = db.execute(
@@ -202,9 +212,15 @@ def blockers(db: Session, storage: Storage, product_id: int) -> tuple[list[str],
             scraper.product_images.c.product_id == product_id, scraper.product_images.c.is_primary
         )
     ).scalar()
-    if not primary:
+    if not primary and _persons_picture(db, product_id) is None:
         reasons.append("No main picture for the thumbnail.")
     return reasons, asset, product
+
+
+def _persons_picture(db: Session, product_id: int) -> ProductPicture | None:
+    """The picture a person chose. The scraper's main picture may show another colour."""
+    picture = pictures.chosen(db, product_id)
+    return picture if picture is not None and picture.chosen_by and picture.stored_path else None
 
 
 MOCK_REASON = "The model was made by the mock test engine: generate it with a real engine."
@@ -305,7 +321,10 @@ def publish_product(
     by: str,
     dry_run: bool = False,
     overwrite_manual: bool = False,
+    replaces: str | None = None,
 ) -> Result:
+    """`replaces`: the id of a row entered by hand (from the replace list) that this product takes over. Its link need
+    not be the same text, and designs that use the row keep working."""
     reasons, asset, product = blockers(db, storage, product_id)
     rehearsal = dry_run and reasons == [MOCK_REASON]  # a dry run may show what a mock model's row would be
     if reasons and not rehearsal:
@@ -314,8 +333,16 @@ def publish_product(
     cfg = load_config()
     store_name, category, primary_url = context(db, product)
     folder = category
+    ours = our_publication(db, product_id)
     name = f"{handle(product['source_product_id'])}-{asset.id.hex[:8]}"
-    model_path, thumbnail_path = f"models/{folder}/{name}.glb", f"thumbnails/{folder}/{name}.webp"
+    model_path = f"models/{folder}/{name}.glb"
+    if ours is not None and ours.asset_id == asset.id and ours.model_path:
+        # the same file keeps its address; another file gets a new one, or caches would serve the old model
+        version = (file_sha256(asset) or "again")[:6]
+        model_path = ours.model_path if is_current(ours, asset) else f"models/{folder}/{name}-{version}.glb"
+    by_person = _persons_picture(db, product_id)
+    picture_name = f"{name}-{(by_person.sha256 or '')[:6]}" if by_person else name
+    thumbnail_path = f"thumbnails/{folder}/{picture_name}.webp"
     row = build_row(product, store_name, category, cfg, model_path, thumbnail_path)
     wrong = contract_problems(row)
     if wrong:
@@ -332,9 +359,15 @@ def publish_product(
                           for_table(row, None), model_path, thumbnail_path)  # fmt: skip
         return Result(product_id, "skipped", "Supabase is not configured (SUPABASE_URL / SUPABASE_SERVICE_KEY).")
 
-    ours = our_publication(db, product_id)
     try:
         existing = supabase.find_by_product_url(product["product_url"])
+        if replaces is not None:
+            if ours is not None or (existing and str(existing["id"]) != replaces):
+                return Result(product_id, "skipped", "This product already has another row in Supabase.", row)
+            existing = supabase.find_by_id(replaces)
+            if existing is None:
+                return Result(product_id, "skipped", f"Supabase has no row {replaces}.", row)
+            overwrite_manual = True
         row = for_table(row, set(existing or supabase.sample_row() or {}))
     except SupabaseError as exc:
         return _failed(db, product_id, asset, str(exc), row, by, dry_run)
@@ -342,7 +375,7 @@ def publish_product(
         return Result(product_id, "skipped",
                       "Supabase already has a row for this product that this dashboard did not create "
                       "(probably entered by hand). It was not overwritten.", row)  # fmt: skip
-    if existing and ours and ours.asset_id == asset.id and _same_row(ours.payload, row):
+    if existing and is_current(ours, asset) and _same_row(ours.payload, row):
         return Result(product_id, "skipped", "Already published, and nothing has changed.", row, model_path, thumbnail_path)
     if dry_run:
         action = "update its row" if existing else "add a new row"
@@ -350,7 +383,10 @@ def publish_product(
 
     uploaded: list[str] = []
     try:
-        picture = images.fetch(primary_url, image_client, get_settings().max_input_image_mb * 1024 * 1024)
+        if by_person is not None and storage.exists(by_person.stored_path):
+            picture = storage.path(by_person.stored_path).read_bytes()
+        else:
+            picture = images.fetch(primary_url, image_client, get_settings().max_input_image_mb * 1024 * 1024)
         thumbnail = images.to_webp(picture, cfg.thumbnail_max_px)
         supabase.upload(model_path, storage.path(asset.web_path).read_bytes(), "model/gltf-binary")
         uploaded.append(model_path)
@@ -377,7 +413,7 @@ def publish_product(
     except SupabaseError:
         pass
     db.add(Publication(product_id=product_id, asset_id=asset.id, status="published",
-                       supabase_id=str(saved["id"]), model_path=model_path, thumbnail_path=thumbnail_path,
+                       supabase_id=str(saved["id"]), model_path=model_path, model_sha256=file_sha256(asset), thumbnail_path=thumbnail_path,
                        payload=row, published_by=by))  # fmt: skip
     db.execute(
         update(scraper.products)
@@ -441,10 +477,10 @@ def overview(db: Session, storage: Storage) -> list[dict[str, Any]]:
             select(Publication).where(Publication.product_id == product_id)
             .order_by(Publication.created_at.desc()).limit(1)
         )  # fmt: skip
-        if ours and asset and ours.asset_id == asset.id and not reasons:
+        if asset and is_current(ours, asset) and not reasons:
             state = "published"
         elif ours and not reasons:
-            state = "update_ready"  # a newer approved model than the one in Supabase
+            state = "update_ready"  # another approved model, or another file of it, than the one in Supabase
         elif ours:
             state = "published_blocked"
         else:

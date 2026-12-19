@@ -19,6 +19,15 @@ class WebModelError(Exception):
     """The light file could not be made. The message says what to do about it."""
 
 
+def missing() -> str | None:
+    """What has to be installed on this computer before any model can be checked."""
+    if shutil.which("node") is None:
+        return "Node.js is not installed on the dashboard's computer (version 20 or later). Models wait until it is."
+    if not (get_settings().webmodel_dir / "node_modules").is_dir():
+        return "The model tool is not installed: run `npm ci` in naqshkaar-dashboard/webmodel. Models wait until then."
+    return None
+
+
 def build(data: bytes) -> tuple[bytes, dict[str, Any]]:
     """The fitted model made light. Also what was measured on the written file: triangles, bytes, min, max, textures."""
     s = get_settings()
@@ -33,10 +42,9 @@ def decode(data: bytes) -> bytes:
 def _run(mode: str, data: bytes, *options: object) -> tuple[bytes, dict[str, Any]]:
     tool: Path = get_settings().webmodel_dir / "web.mjs"
     node = shutil.which("node")
-    if node is None:
-        raise WebModelError("Node.js is not installed (version 20 or later): install it, then press Check again.")
-    if not (tool.parent / "node_modules").is_dir():
-        raise WebModelError("The model tool is not installed: run `npm ci` in naqshkaar-dashboard/webmodel, then press Check again.")
+    problem = missing()
+    if problem or node is None:
+        raise WebModelError(problem or "Node.js is not installed")
     with tempfile.TemporaryDirectory(prefix="webmodel-") as folder:
         source, target = Path(folder) / "in.glb", Path(folder) / "out.glb"
         source.write_bytes(data)
@@ -46,7 +54,8 @@ def _run(mode: str, data: bytes, *options: object) -> tuple[bytes, dict[str, Any
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
             )  # fmt: skip
         except subprocess.TimeoutExpired as exc:
-            raise WebModelError("making the light file took more than 5 minutes") from exc
+            # the computer was too busy, or the file is extreme: not a verdict on the model
+            raise TimeoutError("making the light file took more than 5 minutes") from exc
         if done.returncode != 0:
             raise WebModelError((done.stderr.strip().splitlines() or ["the model tool failed"])[0][:500])
         return target.read_bytes(), json.loads(done.stdout.strip().splitlines()[-1])

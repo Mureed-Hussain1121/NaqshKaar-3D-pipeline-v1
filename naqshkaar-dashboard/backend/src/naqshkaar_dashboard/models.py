@@ -373,6 +373,7 @@ class Publication(Base):
     status: Mapped[str] = mapped_column(Text)
     supabase_id: Mapped[str | None] = mapped_column(Text)
     model_path: Mapped[str | None] = mapped_column(Text)
+    model_sha256: Mapped[str | None] = mapped_column(Text)  # turning a model rewrites its file, not its id
     thumbnail_path: Mapped[str | None] = mapped_column(Text)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     error: Mapped[str | None] = mapped_column(Text)

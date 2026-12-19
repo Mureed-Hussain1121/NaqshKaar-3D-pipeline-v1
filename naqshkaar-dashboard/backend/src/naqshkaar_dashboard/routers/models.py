@@ -36,6 +36,7 @@ class Turn(BaseModel):
 class PublishOptions(BaseModel):
     dry_run: bool = False
     overwrite_manual: bool = False
+    replaces: str | None = Field(default=None, max_length=64)  # a row entered by hand, from the replace list
 
 
 def _asset(db: Session, asset_id: uuid.UUID) -> Asset:
@@ -109,6 +110,7 @@ def publish_product(
     result = publish.publish_product(
         db, storage, supabase, client, product_id, by=key.name,
         dry_run=options.dry_run, overwrite_manual=options.overwrite_manual,
+        replaces=options.replaces,
     )  # fmt: skip
     db.commit()
     return result.__dict__

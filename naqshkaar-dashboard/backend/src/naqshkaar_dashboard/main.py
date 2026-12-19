@@ -30,7 +30,10 @@ def sweep_stale_jobs() -> int:
     with session_scope() as session:
         assets.release_stuck_checks(session)
         flow.refresh_sizes(session)
-        return jobs.requeue_stale_jobs(session)
+        requeued = jobs.requeue_stale_jobs(session)
+    # a job may be completed after its last model was checked: look at every sweep, not only after a check
+    flow.after_checks(get_engine(), get_storage())
+    return requeued
 
 
 def check_new_models() -> int:

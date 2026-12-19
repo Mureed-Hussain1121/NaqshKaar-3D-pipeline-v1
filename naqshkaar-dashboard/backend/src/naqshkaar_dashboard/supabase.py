@@ -74,6 +74,12 @@ class Supabase:
         ).json()  # fmt: skip
         return rows[0] if rows else None
 
+    def find_by_id(self, row_id: str) -> dict | None:
+        rows = self._request(
+            "GET", f"/rest/v1/{self.table}", "look up the row", params={"id": f"eq.{row_id}", "select": "*"}
+        ).json()
+        return rows[0] if rows else None
+
     def insert(self, row: dict) -> dict:
         rows = self._request(
             "POST", f"/rest/v1/{self.table}", "add the product row",

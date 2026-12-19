@@ -232,6 +232,8 @@ def _review_item(db: Session, f: flow.Facts) -> dict[str, Any]:
     latest = [a for a in f.assets if a.created_at == newest]
     if latest and latest[0].job_id:
         latest = [a for a in f.assets if a.job_id == latest[0].job_id]
+    # a model of an earlier try that still waits for a person must be here: nowhere else can it be approved
+    latest += [a for a in f.assets if a.status == "in_review" and a not in latest]
     product = catalogue.get_product(db, f.product["id"])
     return {
         "product": {k: product[k] for k in ("id", "title", "store", "category", "price", "currency", "dimensions",

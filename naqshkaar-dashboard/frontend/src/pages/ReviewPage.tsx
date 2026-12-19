@@ -68,7 +68,9 @@ export default function ReviewPage() {
   const reasons = Object.entries(list.data?.reject_reasons ?? {});
 
   const [currentId, setCurrentId] = useState<number | null>(null);
-  const [candidate, setCandidate] = useState(0);
+  // by id, never by place: the order changes whenever a model is checked again
+  const [candidateId, setCandidateId] = useState<string | null>(null);
+  const [left, setLeft] = useState<{ id: number; at: number } | null>(null);
   const [compare, setCompare] = useState(false);
   const [box, setBox] = useState(true);
   const [side, setSide] = useState<"photo" | "cutout">("cutout");
@@ -78,21 +80,36 @@ export default function ReviewPage() {
   const [help, setHelp] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
 
-  const index = Math.max(0, items.findIndex((i) => i.product.id === currentId));
-  const item: ReviewItem | undefined = items[index];
-  const asset = item?.candidates[candidate] ?? item?.candidates[0];
+  const index = items.findIndex((i) => i.product.id === currentId);
+  // A model that was turned leaves the list until it is checked. The page stays on it: the next key must never act on
+  // a product the reviewer has not looked at.
+  // Just finished with: the list on screen is older than that, so it is not the first one again.
+  const first = items.find((i) => i.product.id !== left?.id || list.dataUpdatedAt !== left.at);
+  const away = useQuery({
+    queryKey: ["review", currentId],
+    queryFn: () => api.reviewOne(currentId!),
+    enabled: currentId !== null && list.isSuccess && index < 0,
+    refetchInterval: 3_000,
+  });
+  const item: ReviewItem | undefined = items[index] ?? (currentId === null ? first : away.data?.items[0]);
+  const checking = !!item?.candidates.some((c) => c.status === "received" || c.status === "checking");
+  const asset = item?.candidates.find((c) => c.id === candidateId) ?? item?.candidates[0];
+  const place = item && asset ? item.candidates.indexOf(asset) : 0;
   const picture = item?.pictures.find((p) => p.chosen) ?? item?.pictures[0];
   const open = (next: ReviewItem | undefined) => {
     setCurrentId(next?.product.id ?? null);
-    setCandidate(0);
+    setCandidateId(null);
     setCompare(false);
     setRejecting(false);
     setNote("");
   };
-  // Stay on this product when the list is refreshed, even if others joined it.
+  // Stay on this product and this candidate when the list is refreshed, whatever joined or moved.
   useEffect(() => {
-    if (currentId === null && items.length) setCurrentId(items[0].product.id);
-  }, [items, currentId]);
+    if (currentId === null && first) setCurrentId(first.product.id);
+  }, [first, currentId]);
+  useEffect(() => {
+    if (candidateId === null && asset) setCandidateId(asset.id);
+  }, [candidateId, asset]);
 
   const refresh = () => {
     for (const key of [["review"], ["flow"], ["products"], ["product"], ["stats"], ["publish"], ["jobs"]]) {
@@ -105,6 +122,7 @@ export default function ReviewPage() {
       notifications.show({ color: "teal", message: done, autoClose: 2000 });
       if (leave) {
         if (only) navigate("/review");
+        if (item) setLeft({ id: item.product.id, at: list.dataUpdatedAt });
         open(items[index + 1] ?? items[index - 1]);
         heading.current?.focus();
       }
@@ -125,7 +143,7 @@ export default function ReviewPage() {
     const others = item.candidates.some((c) => c.id !== asset.id && c.status === "in_review");
     act.mutate({ run: () => api.review(asset.id, "reject", { reason, note: note || undefined }), done: "Rejected", leave: !others });
     setRejecting(false);
-    setCandidate(0);
+    setCandidateId(null);
   };
   const turn = (degrees: number) => asset && act.mutate({ run: () => api.turn(asset.id, degrees), done: `Turned ${degrees}°; it is checked again` });
   const regenerate = () =>
@@ -157,8 +175,8 @@ export default function ReviewPage() {
       case "close": setRejecting(false); setCompare(false); break;
       case "next": open(items[Math.min(items.length - 1, index + 1)]); break;
       case "previous": open(items[Math.max(0, index - 1)]); break;
-      case "nextCandidate": setCandidate((c) => Math.min((item?.candidates.length ?? 1) - 1, c + 1)); break;
-      case "previousCandidate": setCandidate((c) => Math.max(0, c - 1)); break;
+      case "nextCandidate": setCandidateId(item?.candidates[place + 1]?.id ?? candidateId); break;
+      case "previousCandidate": setCandidateId(item?.candidates[place - 1]?.id ?? candidateId); break;
     }
   };
   const latest = useRef(keys);
@@ -171,6 +189,7 @@ export default function ReviewPage() {
 
   if (list.isPending) return <Skeleton h={500} />;
   if (list.error) return <Alert color="red" icon={<IconAlertTriangle aria-hidden />}>{(list.error as Error).message}</Alert>;
+  if (!item && away.isPending && currentId !== null) return <Skeleton h={500} />;
   if (!item) {
     return (
       <Stack align="flex-start">
@@ -196,8 +215,8 @@ export default function ReviewPage() {
         <Group gap="xs">
           {only ? <Button component={Link} to="/review" size="xs" variant="default">All to review</Button> : (
             <>
-              <Button size="xs" variant="default" disabled={index === 0} onClick={() => open(items[index - 1])}>Previous</Button>
-              <Text size="sm" className="numeric">{index + 1} of {items.length}</Text>
+              <Button size="xs" variant="default" disabled={index <= 0} onClick={() => open(items[index - 1])}>Previous</Button>
+              <Text size="sm" className="numeric">{index < 0 ? (checking ? "Being checked" : "No longer in the list") : `${index + 1} of ${items.length}`}</Text>
               <Button size="xs" variant="default" disabled={index >= items.length - 1} onClick={() => open(items[index + 1])}>Next</Button>
             </>
           )}
@@ -258,9 +277,9 @@ export default function ReviewPage() {
           )}
           {item.candidates.length > 1 && (
             <Group gap="xs" role="group" aria-label="Candidates, best first">
-              {item.candidates.map((c, i) => (
+              {item.candidates.map((c) => (
                 <Button key={c.id} size="compact-sm" variant={c.id === asset?.id ? "filled" : "default"} aria-pressed={c.id === asset?.id}
-                  color={c.status === "needs_correction" || c.status === "rejected" ? "orange" : undefined} onClick={() => setCandidate(i)}>
+                  color={c.status === "needs_correction" || c.status === "rejected" ? "orange" : undefined} onClick={() => setCandidateId(c.id)}>
                   Candidate {c.candidate + 1} · {c.metrics.score ?? 0}
                 </Button>
               ))}

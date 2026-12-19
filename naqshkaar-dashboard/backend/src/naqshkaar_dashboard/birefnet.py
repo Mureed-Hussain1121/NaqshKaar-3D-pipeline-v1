@@ -9,7 +9,7 @@ import os
 import sys
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 SIDE = 1024
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
@@ -27,7 +27,7 @@ def main(arguments: list[str]) -> int:
     name = session.get_inputs()[0].name
     for source, target in pairs:
         with Image.open(source) as img:
-            rgb = img.convert("RGB")
+            rgb = ImageOps.exif_transpose(img).convert("RGB")  # upright, like cutout.open_picture
         x = np.asarray(rgb.resize((SIDE, SIDE), Image.Resampling.BILINEAR), np.float32) / 255
         x = ((x - MEAN) / STD).transpose(2, 0, 1)[None].astype(np.float32)
         y = session.run(None, {name: x})[-1][0, 0]

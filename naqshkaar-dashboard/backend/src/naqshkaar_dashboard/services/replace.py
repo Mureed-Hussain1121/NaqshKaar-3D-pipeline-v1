@@ -1,7 +1,7 @@
 """The rows entered into Supabase by hand, next to what would replace each of them. Reads only; writes nothing.
 
 The owner reads the list and says which rows to replace. Replacing one is then
-`naqshkaar-dashboard publish <product id> --overwrite-manual`: the same row, so designs that use it keep working.
+`naqshkaar-dashboard publish <product id> --replaces <row id>`: the same row, so designs that use it keep working.
 """
 
 from __future__ import annotations
@@ -104,7 +104,7 @@ def render(changes: list[Change]) -> str:
         "# Rows entered by hand, and what would replace them",
         "",
         f"{len(changes)} rows; {ready} can be replaced now. Nothing has been changed.",
-        "To replace one: `naqshkaar-dashboard publish <product id> --overwrite-manual`.",
+        "To replace one, run the command given under it.",
     ]
     for c in changes:
         lines += ["", f"## {c.name or c.supabase_id}", "", f"Supabase row `{c.supabase_id}`, {c.product_url or 'no link'}"]
@@ -113,7 +113,8 @@ def render(changes: list[Change]) -> str:
             continue
         lines.append(f"Product {c.product_id}, matched by {c.matched_by}."
                      + (f" Other variants: {', '.join(map(str, c.others))}." if c.others else ""))  # fmt: skip
-        lines.append("Ready." if c.ready else "Not ready: " + " ".join(c.why_not))
+        command = f"`naqshkaar-dashboard publish {c.product_id} --replaces {c.supabase_id}`"
+        lines.append(f"Ready: {command}" if c.ready else "Not ready: " + " ".join(c.why_not))
         if c.new:
             lines += ["", "| | now | new |", "|---|---|---|"]
             for key in COMPARED:

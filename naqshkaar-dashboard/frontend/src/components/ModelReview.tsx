@@ -129,7 +129,8 @@ export default function ModelReview({ asset, productId }: { asset: Asset; produc
             </Tooltip>
           </>
         )}
-        {!busy && ["needs_correction", "stale"].includes(asset.status) && (
+        {/* approved before the light file existed: checking again makes it */}
+        {!busy && (["needs_correction", "stale"].includes(asset.status) || (asset.status === "approved" && !asset.web_file_url)) && (
           <Button variant="default" onClick={() => act.mutate(() => api.checkAgain(asset.id))} loading={act.isPending}>
             Check again
           </Button>

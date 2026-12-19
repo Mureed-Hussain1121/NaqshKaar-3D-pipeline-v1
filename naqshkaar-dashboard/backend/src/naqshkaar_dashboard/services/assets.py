@@ -334,7 +334,7 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
     asset.web_path = f"assets/{asset.id}.web.glb"
     storage.write(asset.web_path, light)
     asset.web_size_bytes, asset.web_triangles = len(light), int(info["triangles"])
-    asset.metrics = {**asset.metrics, "web_made_by": made_by}
+    asset.metrics = {**asset.metrics, "web_made_by": made_by, "web_sha256": hashlib.sha256(light).hexdigest()}
     checks.add("web_file", "pass", "Made, and it opens at the right size.")
 
     heavy = asset.web_triangles > settings.web_triangles_max
@@ -366,6 +366,11 @@ def claim_next(db: Session) -> Asset | None:
 def check_pending(engine: Engine, storage: Storage, limit: int = 20) -> int:
     """Check models waiting in 'received'. Each in its own transactions; never raises for one model."""
     done = 0
+    problem = webmodel.missing()
+    if problem:  # this computer's fault, not the models': they wait, and nothing new is generated
+        with session_scope(engine) as db:
+            db.execute(update(Asset).where(Asset.status == "received").values(check_error=problem))
+        return 0
     for _ in range(limit):
         with session_scope(engine) as db:
             asset = claim_next(db)
@@ -379,6 +384,7 @@ def check_pending(engine: Engine, storage: Storage, limit: int = 20) -> int:
             with session_scope(engine) as db:
                 asset = db.get(Asset, asset_id)
                 asset.status = "needs_correction"
+                asset.checks = []  # no verdict on the model: a person looks (flow.next_try), no new job is made
                 asset.check_error = f"{exc.__class__.__name__}: {exc}"
                 asset.checked_at = now_utc()
         done += 1

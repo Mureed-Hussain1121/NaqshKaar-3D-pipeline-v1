@@ -188,6 +188,7 @@ def quick_web_model(request, monkeypatch) -> None:
         return data, {"triangles": count, "bytes": len(data), "min": lo.tolist(), "max": hi.tolist(), "textures": []}
 
     monkeypatch.setattr(webmodel, "build", same)
+    monkeypatch.setattr(webmodel, "missing", lambda: None)
 
 
 # ------------------------------------------------------------------------------ the app

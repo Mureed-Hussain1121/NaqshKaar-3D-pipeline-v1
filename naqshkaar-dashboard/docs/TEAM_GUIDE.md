@@ -68,7 +68,7 @@ A cushion or throw lying **on** the product cannot be removed from a photo. Choo
 | A job failed | Jobs page → Show log. Then Regenerate on the Review page. |
 | "The light file … could not be made" | Run `scripts\start.ps1` again (it installs the model tool), then *Check again*. |
 | "Naqshkaar's own check could not run" | The app must lie next to this project with `uv sync` done, or set `APP_REPO` in `backend\.env`. |
-| "Supabase already has a row … did not create" | It was entered by hand. See `naqshkaar-dashboard replace-list`, decide, then `publish <id> --overwrite-manual`. |
+| "Supabase already has a row … did not create" | It was entered by hand. See `naqshkaar-dashboard replace-list`, decide, then run the command it gives: `publish <id> --replaces <row>`. |
 | The dashboard does not start: port in use | `scripts\start.ps1 -Port 8101`. The app uses 5173; the dashboard's own development page uses 5174. |
 | Everything else | `naqshkaar-dashboard db-check` and `supabase-check` (both only read) say what is missing. |
 

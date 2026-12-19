@@ -99,6 +99,8 @@ def worker(w: Worker, online: bool) -> dict[str, Any]:
 
 
 def asset(a: Asset) -> dict[str, Any]:
+    # turning or checking again rewrites the files: a new address, or the browser shows the old model
+    version = f"?v={int(a.checked_at.timestamp() * 1000)}" if a.checked_at else ""
     return {
         "id": str(a.id),
         "product_id": a.product_id,
@@ -112,8 +114,8 @@ def asset(a: Asset) -> dict[str, Any]:
             "height": _num(a.target_height_cm),
         },
         "runtime_meta": a.runtime_meta,
-        "file_url": f"/api/assets/{a.id}/file",  # the fitted file once checked, else the original
-        "web_file_url": f"/api/assets/{a.id}/web-file" if a.web_path else None,  # what the app loads
+        "file_url": f"/api/assets/{a.id}/file{version}",  # the fitted file once checked, else the original
+        "web_file_url": f"/api/assets/{a.id}/web-file{version}" if a.web_path else None,  # what the app loads
         "web_size_bytes": a.web_size_bytes,
         "web_triangles": a.web_triangles,
         "candidate": a.candidate,

@@ -189,7 +189,7 @@ Rules that keep Naqshkaar safe:
 - a size **estimated** from the category is never published (set the real one with the scraper's
   `set-dimensions`);
 - a row the dashboard **did not create** (your rows entered by hand) is **never overwritten**
-  (`--overwrite-manual` exists for when you decide otherwise);
+  (`publish <id> --replaces <row>`, from `replace-list`, is for when you decide otherwise);
 - a new version gets new file names (no stale caches); the old version's files are removed;
 - if the row cannot be written, the uploaded files are removed again; nothing is ever deleted from the table.
 

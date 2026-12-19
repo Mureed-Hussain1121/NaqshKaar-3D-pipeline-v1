@@ -210,9 +210,13 @@ def supabase_check(key: str | None) -> int:
     return 0 if not missing else 1
 
 
-def publish_cmd(ids: list[int], all_ready: bool, dry_run: bool, overwrite_manual: bool) -> int:
+def publish_cmd(ids: list[int], all_ready: bool, dry_run: bool, overwrite_manual: bool,
+                replaces: str | None = None) -> int:  # fmt: skip
     from naqshkaar_dashboard.deps import image_client
 
+    if replaces and (all_ready or len(ids) != 1):
+        print("--replaces names one row: give exactly one product id", file=sys.stderr)
+        return 2
     storage = get_storage()
     with session_scope() as db:
         if all_ready:
@@ -228,7 +232,7 @@ def publish_cmd(ids: list[int], all_ready: bool, dry_run: bool, overwrite_manual
         for product_id in ids:
             with session_scope() as db:
                 r = publish.publish_product(db, storage, supa, client, product_id, by="command line",
-                                            dry_run=dry_run, overwrite_manual=overwrite_manual)  # fmt: skip
+                                            dry_run=dry_run, overwrite_manual=overwrite_manual, replaces=replaces)  # fmt: skip
             print(f"#{product_id:<5} {r.status:<10} {r.message}")
             if dry_run and r.row:
                 for k, v in r.row.items():
@@ -339,18 +343,24 @@ def calibration_cmd(queue: bool, engine_code: str | None) -> int:
     missing = 0
     with session_scope() as db:
         active = set(db.scalars(select(GenerationJob.product_id).where(GenerationJob.status.in_(ACTIVE_JOB_STATUSES))))
-        for kind, product_id, title in flow.calibration(db):
-            note = ""
-            if product_id is None:
-                missing += 1
-            elif queue and product_id in active:
-                note = "  (already in the queue)"
-            elif queue:
-                jobs.create_picture_job(db, get_storage(), picture=pictures.chosen(db, product_id),
-                                        engine_code=engine_code or get_settings().default_engine, priority=50,
-                                        note=f"Calibration: {kind}")  # fmt: skip
+        found = flow.calibration(db)
+    for kind, product_id, title in found:
+        note = ""
+        if product_id is None:
+            missing += 1
+        elif queue and product_id in active:
+            note = "  (already in the queue)"
+        elif queue:
+            try:  # each in its own session: one that cannot be queued does not take the others back
+                with session_scope() as db:
+                    jobs.create_picture_job(db, get_storage(), picture=pictures.chosen(db, product_id),
+                                            engine_code=engine_code or get_settings().default_engine, priority=50,
+                                            note=f"Calibration: {kind}")  # fmt: skip
                 note = "  queued"
-            print(f"{kind:<22} {'#' + str(product_id) if product_id else '-':<7} {title}{note}")
+            except (jobs.JobError, ValueError) as exc:
+                missing += 1
+                note = f"  NOT queued: {exc}"
+        print(f"{kind:<22} {'#' + str(product_id) if product_id else '-':<7} {title}{note}")
     return 1 if missing else 0
 
 
@@ -443,6 +453,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--dry-run", action="store_true", help="show what would be written; write nothing")
     p.add_argument("--overwrite-manual", action="store_true",
                    help="also overwrite a Supabase row this dashboard did not create")
+    p.add_argument("--replaces", metavar="ROW", help="the Supabase row this product takes over (from replace-list)")
     sub.add_parser("publish-refresh")
     args = parser.parse_args(argv)
     handlers = {
@@ -460,7 +471,7 @@ def main(argv: list[str] | None = None) -> None:
         "replace-list": lambda: replace_list(args.output),
         "get-cutout-model": lambda: get_cutout_model(args.source),
         "supabase-check": lambda: supabase_check(args.key),
-        "publish": lambda: publish_cmd(args.ids, args.all_ready, args.dry_run, args.overwrite_manual),
+        "publish": lambda: publish_cmd(args.ids, args.all_ready, args.dry_run, args.overwrite_manual, args.replaces),
         "publish-refresh": lambda: publish_refresh(),
     }
     sys.exit(handlers[args.command]())

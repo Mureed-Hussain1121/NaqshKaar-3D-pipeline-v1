@@ -42,6 +42,8 @@ class FakeSupabase:
             rows = self.rows
             if "product_url" in params:
                 rows = [r for r in rows if r["product_url"] == params["product_url"].removeprefix("eq.")]
+            if "id" in params:
+                rows = [r for r in rows if r["id"] == params["id"].removeprefix("eq.")]
             if "limit" in params:
                 rows = rows[: int(params["limit"])]
             return httpx.Response(200, json=rows)

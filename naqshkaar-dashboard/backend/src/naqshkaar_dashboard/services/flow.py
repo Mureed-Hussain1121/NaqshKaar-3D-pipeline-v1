@@ -62,6 +62,7 @@ class Facts:
     assets: list[Asset]
     jobs: list[GenerationJob]
     published_asset: Any = None
+    published_sha256: str | None = None  # which file of it
     engine_online: bool = True
 
 
@@ -76,7 +77,7 @@ def _failed(asset: Asset) -> set[str]:
 
 def _prepared(f: Facts) -> bool:
     """Every picture is fetched and the best few are cut out."""
-    listed = [p for p in f.pictures if p.listed]
+    listed = [p for p in f.pictures if p.listed][: get_settings().pictures_per_product]  # `run` fetches no more
     waiting = [p for p in listed if not p.error and not p.stored_path]
     cut = [p for p in listed if p.cutout_path]
     can = [p for p in listed if not p.error and p.stored_path]
@@ -86,6 +87,10 @@ def _prepared(f: Facts) -> bool:
 def next_try(f: Facts) -> Step:
     """Every model so far was refused by the checks. Another candidate, another picture, or a person?"""
     s = get_settings()
+    broken = [a for a in f.assets if _same_size(a, f.product) and a.status == "needs_correction" and not _failed(a)]
+    if broken:  # nothing was found wrong with the model: the check itself stopped
+        return Step("picture_ok", "person", "Press Check again on its page",
+                    f"The check of a model stopped: {broken[0].check_error or 'unknown problem'}")  # fmt: skip
     made = [a for a in f.assets if _same_size(a, f.product) and a.status == "needs_correction"]
     tried: dict[int | None, int] = defaultdict(int)
     for asset in made:
@@ -94,10 +99,18 @@ def next_try(f: Facts) -> Step:
     last = max(made, key=lambda a: a.created_at)
     by_id = {p.id: p for p in f.pictures}
     here = by_id.get(last.picture_id)
+    why = "; ".join(sorted({c["label"] for a in made for c in a.checks if c["outcome"] == "fail" and c["required"]}))
+    if f.category in flat.FLAT:  # made from its size and photo: another try gives the same model
+        return Step("picture_ok", "person", "Correct its corners or cut-out, or choose another picture, then build it again",
+                    f"It was not usable ({why}).")  # fmt: skip
+    by_person = next((p for p in f.pictures if p.chosen and p.chosen_by), None)
+    if by_person is not None and by_person.id not in tried and not pictures.problems(by_person):
+        return Step("picture_ok", "dashboard", "Try the picture a person chose", todo="queue", picture_id=by_person.id)
     if here is not None and tried[here.id] < s.candidates and not pictures.problems(here):
         return Step("picture_ok", "dashboard", "Make another candidate from the same picture", todo="queue",
                     picture_id=here.id, seed=100 * tried[here.id] + 1)  # fmt: skip
-    if len(tried) < s.pictures_to_try:
+    # another picture may show another colour: what a person chose is not swapped for it
+    if len(tried) < s.pictures_to_try and by_person is None:
         for picture in f.pictures:
             if picture.id in tried or not picture.listed or picture.error or (picture.score or 0) < s.picture_min_score:
                 continue
@@ -110,16 +123,29 @@ def next_try(f: Facts) -> Step:
         return Step("picture_ok", "person", "Check the listed size on the store's page, then set it (set-dimensions)",
                     blocker=f"Check the listed size: {len(made)} model(s) from {len(tried)} picture(s) all have another "
                             f"shape (at best ×{worst:.2f}).")  # fmt: skip
-    why = "; ".join(sorted({c["label"] for a in made for c in a.checks if c["outcome"] == "fail" and c["required"]}))
     return Step("picture_ok", "person", "Choose or correct a picture, then regenerate",
                 blocker=f"No picture has given a usable model yet ({why}).")  # fmt: skip
+
+
+def _person_decided(rejected: list[Asset], refused: list[Asset]) -> bool:
+    """Is a person's rejection the last word, or have the checks refused something newer since?"""
+    if not rejected or not refused:
+        return bool(rejected)
+    if any(a.reject_reason == "size_wrong" for a in rejected):
+        return True  # no model of this size can be right
+    newest = max(refused, key=lambda a: a.created_at)
+    if newest.job_id is not None and any(a.job_id == newest.job_id for a in rejected):
+        return True  # the same try
+    return max(a.reviewed_at or a.created_at for a in rejected) >= newest.created_at
 
 
 def decide(f: Facts) -> Step:
     """Where this product is and what comes next. Pure: it looks only at `f`."""
     p = f.product
     live = sorted((a for a in f.assets if a.status in LIVE and _same_size(a, p)), key=candidate_order)
-    best = live[0] if live else None
+    # the model approved last is the one that is published (publish.approved_asset)
+    approved = [a for a in live if a.status == "approved"]
+    best = max(approved, key=lambda a: a.reviewed_at or a.created_at) if approved else live[0] if live else None
     on_the_way = [i for i in f.issues if i.kind not in ("picture", "size")]
     sizes = [i for i in f.issues if i.kind == "size"]
 
@@ -142,7 +168,10 @@ def decide(f: Facts) -> Step:
                     todo="recheck")  # fmt: skip
 
     if best is not None and best.status == "approved":
-        if f.published_asset == best.id:
+        if not best.web_path:
+            return Step("generated", "person", "Press Check again on its page, then approve it",
+                        "It was approved before the light file for the app existed.")  # fmt: skip
+        if f.published_asset == best.id and f.published_sha256 == publish.file_sha256(best):
             return Step("published", "nobody", "Done")
         return Step("reviewed", "person", "Publish it", None)
     if any(j.status in ACTIVE_JOB_STATUSES for j in f.jobs):
@@ -151,7 +180,7 @@ def decide(f: Facts) -> Step:
         return Step("queued", "gpu", f"The worker makes it ({job.engine_code}, {job.status})",
                     f"No worker for {job.engine_code} is online." if waiting else None)  # fmt: skip
     if best is not None and best.status in ("received", "checking"):
-        return Step("queued", "dashboard", "Check the new model", todo="check")
+        return Step("queued", "dashboard", "Check the new model", best.check_error, todo="check")
     if best is not None:
         return Step("generated", "person", "Review it")
 
@@ -171,8 +200,13 @@ def decide(f: Facts) -> Step:
     rejected = [a for a in f.assets if a.status == "rejected" and _same_size(a, p)]
     if why:
         return Step("size_ok", "person", "Look at the cut-out: accept it, correct it or choose another picture", " ".join(why))
-    if rejected and (not refused or max(a.created_at for a in rejected) >= max(a.created_at for a in refused)):
-        last = max(rejected, key=lambda a: a.reviewed_at or a.created_at)
+    last_job = max(f.jobs, key=lambda j: j.created_at, default=None)
+    since = max([a.created_at for a in refused + rejected] + [a.reviewed_at for a in rejected if a.reviewed_at], default=None)
+    if last_job is not None and last_job.status in ("failed", "cancelled") and (since is None or last_job.created_at > since):
+        return Step("picture_ok", "person", "Read the job's log, then regenerate",
+                    f"The last job was {last_job.status}" + (f": {last_job.error_message[:200]}" if last_job.error_message else "."))  # fmt: skip
+    if _person_decided(rejected, refused):
+        last = max(rejected, key=lambda a: (a.reject_reason == "size_wrong", a.reviewed_at or a.created_at))
         reason = assets.REJECT_REASONS.get(last.reject_reason or "", "Rejected")
         if last.reject_reason == "size_wrong":
             return Step("scraped", "person", "Read the size on the store's page and set it (catalogue set-dimensions)",
@@ -181,10 +215,6 @@ def decide(f: Facts) -> Step:
                     reason + (f": {last.review_note}" if last.review_note else "."))  # fmt: skip
     if refused:
         return next_try(f)
-    last_job = max(f.jobs, key=lambda j: j.created_at, default=None)
-    if last_job is not None and last_job.status in ("failed", "cancelled"):
-        return Step("picture_ok", "person", "Read the job's log, then regenerate",
-                    f"The last job was {last_job.status}" + (f": {last_job.error_message[:200]}" if last_job.error_message else "."))  # fmt: skip
     if f.category in flat.FLAT:
         return Step("picture_ok", "dashboard", "Build it from its size and photo", todo="flat", picture_id=chosen.id)
     return Step("picture_ok", "dashboard", "Queue a job", todo="queue", picture_id=chosen.id)
@@ -209,17 +239,16 @@ def load(db: Session, product_ids: list[int]) -> list[Facts]:
     photo = _group(db.scalars(select(ProductPicture).where(ProductPicture.product_id.in_(product_ids))))
     made = _group(db.scalars(select(Asset).where(Asset.product_id.in_(product_ids))))
     queue = _group(db.scalars(select(GenerationJob).where(GenerationJob.product_id.in_(product_ids))))
-    sent = dict(
-        db.execute(
+    sent = {
+        row.product_id: row
+        for row in db.execute(
             text(
-                "SELECT DISTINCT ON (product_id) product_id, asset_id FROM studio.publications "
+                "SELECT DISTINCT ON (product_id) product_id, asset_id, model_sha256 FROM studio.publications "
                 "WHERE status = 'published' AND product_id = ANY(:ids) ORDER BY product_id, created_at DESC"
             ),
             {"ids": product_ids},
         )
-        .tuples()
-        .all()
-    )
+    }
     online = {code for worker in jobs.online_workers(db) for code in worker.engines or []}
     out = []
     for product_id in product_ids:
@@ -231,7 +260,8 @@ def load(db: Session, product_ids: list[int]) -> list[Facts]:
         out.append(Facts(
             product=product, category=slugs.get(product["category_id"]),
             issues=publish.product_issues(product, slugs.get(product["category_id"]), ordered),
-            pictures=ordered, assets=made[product_id], jobs=queue[product_id], published_asset=sent.get(product_id),
+            pictures=ordered, assets=made[product_id], jobs=queue[product_id], published_asset=sent[product_id].asset_id if product_id in sent else None,
+            published_sha256=sent[product_id].model_sha256 if product_id in sent else None,
             engine_online=all(j.engine_code in online for j in active),
         ))  # fmt: skip
     return out
@@ -385,8 +415,11 @@ def after_checks(engine: Engine, storage: Storage) -> int:
         ).all()
     started = 0
     for product_id, engine_code in rows:
-        with session_scope(engine) as db:
-            started += advance_one(db, storage, product_id, engine_code) == "queue"
+        try:
+            with session_scope(engine) as db:
+                started += advance_one(db, storage, product_id, engine_code) == "queue"
+        except (jobs.JobError, ValueError) as exc:  # the others still get their next try
+            log.warning("product %s: no next try was started: %s", product_id, exc)
     return started
 
 
@@ -406,6 +439,7 @@ def run(engine: Engine, storage: Storage, shop: pictures.PictureShop | None, rem
             if step.todo == "prepare":
                 wanting.append((f.product["id"], step.picture_id))
     if shop is not None:
+        closed: set[str] = set()  # why a picture server is not asked any more, each said once
         for n, (product_id, _) in enumerate(wanting, 1):
             with session_scope(engine) as db:
                 ids = [p.id for p in pictures.sync(db, product_id) if p.listed][: get_settings().pictures_per_product]
@@ -415,14 +449,15 @@ def run(engine: Engine, storage: Storage, shop: pictures.PictureShop | None, rem
                     try:
                         fetched += pictures.fetch(db, storage, shop, db.get(ProductPicture, picture_id))
                     except pictures.StoreRefused as exc:
-                        done.problems.append(str(exc))
-                        shop = None
+                        if str(exc) not in closed:  # other stores' pictures are still fetched
+                            closed.add(str(exc))
+                            done.problems.append(str(exc))
                         break
+                    except pictures.TryLater as exc:
+                        done.problems.append(f"product {product_id}: {exc}")
             done.pictures += fetched
             if fetched:
                 say(f"[{n}/{len(wanting)}] product {product_id}: {fetched} picture(s) fetched")
-            if shop is None:
-                break
     if remover is not None:
         for n, (product_id, wanted) in enumerate(wanting, 1):
             with session_scope(engine) as db:
@@ -472,7 +507,11 @@ CALIBRATION: list[tuple[str, set[str], tuple[str, ...] | None]] = [
 def calibration(db: Session) -> list[tuple[str, int | None, str]]:
     """(kind, product id or None, title or why none fits) for the eight kinds; never the same product twice."""
     ids = everything(db)
-    ready = {f.product["id"]: f for f in load(db, ids) if decide(f).stage not in ("scraped", "size_ok")}
+    ready = {}
+    for f in load(db, ids):
+        chosen = next((p for p in f.pictures if p.chosen), None)
+        if decide(f).stage not in ("scraped", "size_ok") and not pictures.problems(chosen):
+            ready[f.product["id"]] = f
     out, used = [], set()
     for name, categories, words in CALIBRATION:
         best = None

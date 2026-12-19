@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import httpx
+
 from fake_supabase import KEY, FakeSupabase
 
 COLUMNS = ("source_product_id", "line_id", "variant_label", "in_stock", "dimension_source", "dimension_confidence",

@@ -45,6 +45,16 @@ class Surface:
     sharpness: float  # fine detail in the colour texture (see `_detail`)
 
 
+def _to_linear(srgb: np.ndarray) -> np.ndarray:
+    c = np.asarray(srgb, dtype=float) / 255.0
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def _to_srgb(linear: np.ndarray) -> np.ndarray:
+    c = np.clip(linear, 0.0, 1.0)
+    return 255.0 * np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
+
+
 def _factor(value, default: float) -> float:
     return default if value is None else float(value)
 
@@ -83,6 +93,7 @@ def sample(scene, n: int = SAMPLES) -> Surface:
         weights = np.stack([1 - a - b, a, b], axis=1)[..., None]
         points = (mesh.vertices[mesh.faces[faces]] * weights).sum(axis=1)
         colour = np.full((count, 3), 255.0)
+        tint = np.ones(3)  # glTF stores baseColorFactor in linear light, textures in sRGB
         metallic = np.zeros(count)
         visual = mesh.visual
         uv = getattr(visual, "uv", None)
@@ -91,18 +102,20 @@ def sample(scene, n: int = SAMPLES) -> Surface:
             factor = getattr(material, "baseColorFactor", None)
             if factor is not None:
                 factor = np.asarray(factor, dtype=float)
-                colour = colour * (factor[:3] / (255.0 if factor.max() > 1.0 else 1.0))
+                tint = factor[:3] / (255.0 if factor.max() > 1.0 else 1.0)
             metallic[:] = _factor(getattr(material, "metallicFactor", None), 1.0)
             texture = getattr(material, "baseColorTexture", None) or getattr(material, "image", None)
             rough = getattr(material, "metallicRoughnessTexture", None)
             if uv is not None and (texture is not None or rough is not None):
                 at = (np.asarray(uv)[mesh.faces[faces]] * weights).sum(axis=1)
                 if texture is not None:
-                    colour = colour * _lookup(texture, at, "RGB") / 255.0
+                    colour = _lookup(texture, at, "RGB").astype(float)
                     sizes.append(min(texture.size))
                     details.append((area, _detail(texture)))
                 if rough is not None:
                     metallic *= _lookup(rough, at, "RGB")[:, 2] / 255.0
+            if not np.allclose(tint, 1.0):
+                colour = _to_srgb(_to_linear(colour) * tint)
         elif getattr(visual, "kind", None) == "vertex":
             shades = np.asarray(visual.vertex_colors, dtype=float)[:, :3]
             colour = (shades[mesh.faces[faces]] * weights).sum(axis=1)

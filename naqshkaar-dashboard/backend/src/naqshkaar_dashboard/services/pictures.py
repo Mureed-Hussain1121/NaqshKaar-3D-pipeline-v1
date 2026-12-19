@@ -36,7 +36,11 @@ NOTE_TEXT = {
 
 
 class StoreRefused(Exception):
-    """The store answered 429 or 403 three times: stop asking it."""
+    """A picture server answered 429 or 403 three times, or cannot be reached: ask it nothing more in this run."""
+
+
+class TryLater(Exception):
+    """Nothing is known about the picture: the connection dropped, or the server had a problem of its own."""
 
 
 class PictureShop:
@@ -47,25 +51,41 @@ class PictureShop:
                  clock: Callable[[], float] = time.monotonic):  # fmt: skip
         self.client, self.gap, self._sleep, self._clock = client, gap, sleep, clock
         self._next: dict[str, float] = {}
-        self.refusals = 0
+        self._refusals: dict[str, int] = {}
+        self._failures: dict[str, int] = {}  # in a row
+        self.forbidden: dict[str, list[int]] = {}  # pictures refused since the host last gave one
 
     def get(self, url: str) -> bytes:
         host = urlsplit(url).netloc
         limit = get_settings().max_input_image_mb * 1024 * 1024
+        forbidden = False
         while True:
-            if self.refusals >= 3:
+            if self._refusals.get(host, 0) >= 3:
                 raise StoreRefused(f"{host} refused three requests; try again tomorrow")
+            if self._failures.get(host, 0) >= 3:
+                raise StoreRefused(f"{host} cannot be reached now; run again later")
             wait = self._next.get(host, 0.0) - self._clock()
             if wait > 0:
                 self._sleep(wait)
             try:
-                return images.fetch(url, self.client, limit)
+                data = images.fetch(url, self.client, limit)
+                self._failures[host] = 0
+                self.forbidden[host] = []
+                return data
             except images.ImageFetchError as exc:
-                if exc.status not in (403, 429):
-                    raise
-                self.refusals += 1
-                self._next[host] = self._clock() + 30.0 * 2**self.refusals
-                continue
+                if exc.status in (403, 429):
+                    count = self._refusals[host] = self._refusals.get(host, 0) + 1
+                    self._next[host] = self._clock() + 30.0 * 2**count
+                    if exc.status == 403 and forbidden and count < 3:
+                        raise  # twice for this one picture: it is this picture, not us
+                    forbidden = forbidden or exc.status == 403
+                    continue
+                dropped = isinstance(exc.__cause__, httpx.HTTPError)
+                if not dropped and (exc.status is None or 400 <= exc.status < 500):
+                    self._failures[host] = 0
+                    raise  # gone, or too large: the picture's own fault
+                self._failures[host] = self._failures.get(host, 0) + 1
+                raise TryLater(str(exc)) from exc
             finally:
                 self._next[host] = max(self._next.get(host, 0.0), self._clock() + self.gap)
 
@@ -115,14 +135,24 @@ def _is_set(product) -> bool:
 
 
 def fetch(db: Session, storage: Storage, shop: PictureShop, picture: ProductPicture) -> bool:
-    """Download and judge one picture. False when it was already there."""
+    """Download and judge one picture. False when it was already there. An error is kept on the picture only when it
+    is the picture's own; TryLater and StoreRefused say nothing about it."""
     if picture.stored_path and storage.exists(picture.stored_path):
         return False
     try:
         data = shop.get(picture.source_url)
         img = cutout.open_picture(data)
+    except StoreRefused:
+        # what it refused just before may be as good as any: those are asked for again in the next run
+        for picture_id in shop.forbidden.pop(urlsplit(picture.source_url).netloc, []):
+            earlier = db.get(ProductPicture, picture_id)
+            if earlier is not None:
+                earlier.error = earlier.score = None
+        raise
     except (images.ImageFetchError, cutout.PictureError) as exc:
         picture.error, picture.score = str(exc)[:500], 0.0
+        if getattr(exc, "status", None) == 403:
+            shop.forbidden.setdefault(urlsplit(picture.source_url).netloc, []).append(picture.id)
         return True
     digest = hashlib.sha256(data).hexdigest()
     picture.sha256, picture.stored_path = digest, f"pictures/{digest}"
