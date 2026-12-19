@@ -266,10 +266,11 @@ def everything(db: Session) -> list[int]:
     )
 
 
-def overview(db: Session, *, all_products: bool = False) -> dict[str, Any]:
+def overview(db: Session, *, all_products: bool = False, only: set[int] | None = None) -> dict[str, Any]:
     """What the Flow page and `naqshkaar-dashboard flow` show."""
     chosen = selected(db)
     ids = everything(db) if all_products or not chosen else chosen
+    ids = [i for i in ids if only is None or i in only]
     stores = dict(db.execute(select(scraper.stores.c.id, scraper.stores.c.name)).tuples().all())
     items, counts, waiting = [], dict.fromkeys(STAGES, 0), defaultdict(int)
     for f in load(db, ids):

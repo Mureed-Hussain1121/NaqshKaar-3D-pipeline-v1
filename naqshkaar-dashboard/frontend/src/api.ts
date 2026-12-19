@@ -1,8 +1,8 @@
 // The one place that talks to the backend. Same origin, so the HttpOnly session cookie goes along by
 // itself; every change also sends X-Dashboard: 1, which the backend demands (CSRF protection).
 import type {
-  Asset, Category, Engine, Job, Page, ProductDetail, ProductSummary, PublishOverview, PublishResult,
-  Stats, Worker,
+  Asset, Category, Corner, Engine, FlowOverview, FlowRun, Job, Page, Picture, ProductDetail, ProductSummary,
+  PublishOverview, PublishResult, ReviewList, Stats, Worker,
 } from "./types";
 
 export class ApiError extends Error {
@@ -14,14 +14,15 @@ export class ApiError extends Error {
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (method !== "GET") headers["X-Dashboard"] = "1";
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const form = body instanceof FormData; // the browser writes its own Content-Type for a file
+  if (body !== undefined && !form) headers["Content-Type"] = "application/json";
   let response: Response;
   try {
     response = await fetch(path, {
       method,
       headers,
       credentials: "same-origin",
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : form ? body : JSON.stringify(body),
     });
   } catch {
     throw new ApiError(0, "The dashboard server cannot be reached. Is it running?");
@@ -98,10 +99,27 @@ export const api = {
   retryJob: (id: string) => request<Job>("POST", `/api/jobs/${id}/retry`),
 
   asset: (id: string) => request<Asset>("GET", `/api/assets/${id}`),
-  review: (id: string, decision: "approve" | "reject", note?: string) =>
-    request<Asset>("POST", `/api/assets/${id}/review`, { decision, note }),
+  review: (
+    id: string, decision: "approve" | "reject",
+    more: { note?: string; reason?: string; stretch_ok?: boolean } = {},
+  ) => request<Asset>("POST", `/api/assets/${id}/review`, { decision, ...more }),
   turn: (id: string, degrees: number) => request<Asset>("POST", `/api/assets/${id}/turn`, { degrees }),
   checkAgain: (id: string) => request<Asset>("POST", `/api/assets/${id}/check-again`),
+
+  flow: (all: boolean) => request<FlowOverview>("GET", `/api/flow${query({ all })}`),
+  flowContinue: () => request<FlowRun>("POST", "/api/flow/continue"),
+  reviewList: (all: boolean) => request<ReviewList>("GET", `/api/review${query({ all })}`),
+  reviewOne: (productId: number) => request<ReviewList>("GET", `/api/review/${productId}`),
+  choosePicture: (id: number) => request<Picture>("POST", `/api/pictures/${id}/choose`),
+  acceptPicture: (id: number) => request<Picture>("POST", `/api/pictures/${id}/accept`),
+  saveMask: (id: number, mask: Blob) => {
+    const form = new FormData();
+    form.append("file", mask, "mask.png");
+    return request<Picture>("PUT", `/api/pictures/${id}/mask`, form);
+  },
+  saveCorners: (id: number, corners: Corner[]) => request<Picture>("PUT", `/api/pictures/${id}/corners`, { corners }),
+  regenerate: (productId: number, body: { engine?: string; picture_id?: number } = {}) =>
+    request<{ job_id: string | null; asset_id: string | null }>("POST", `/api/products/${productId}/regenerate`, body),
 
   publishOverview: () => request<PublishOverview>("GET", "/api/publish"),
   publish: (productId: number, options: { dry_run?: boolean; overwrite_manual?: boolean } = {}) =>

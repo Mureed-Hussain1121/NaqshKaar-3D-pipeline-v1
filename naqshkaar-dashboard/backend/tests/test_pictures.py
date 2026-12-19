@@ -215,6 +215,13 @@ def test_the_best_picture_is_preselected_and_nothing_is_done_twice(db, shop, mak
     assert remover.calls == 2 and len(shop.calls) == calls + 1  # only the missing one is asked for again
 
 
+def test_a_picture_shared_by_several_products_is_cut_out_once(db, shop, make_product):
+    remover = FakeRemover()
+    for product in (make_product(pictures=("plain.jpg",)), make_product(pictures=("plain.jpg",))):
+        assert prepare(db, shop, product, remover)
+    assert remover.calls == 1
+
+
 def test_a_persons_choice_stays_until_the_person_changes_it(client, A, db, shop, make_product):
     product = make_product(pictures=("small.jpg", "plain.jpg"))
     prepare(db, shop, product)

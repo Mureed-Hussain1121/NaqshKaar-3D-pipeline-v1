@@ -311,13 +311,13 @@ def run_cmd(ids: list[int], engine_code: str | None, queue: bool) -> int:
     for problem in done.problems or []:
         print(f"  problem: {problem}")
     print()
-    flow_cmd(False, False)
+    flow_cmd(False, False, set(ids))
     return 1 if done.problems else 0
 
 
-def flow_cmd(all_products: bool, as_json: bool) -> int:
+def flow_cmd(all_products: bool, as_json: bool, only: set[int] | None = None) -> int:
     with session_scope() as db:
-        report = flow.overview(db, all_products=all_products)
+        report = flow.overview(db, all_products=all_products or only is not None, only=only)
     if as_json:
         import json
 

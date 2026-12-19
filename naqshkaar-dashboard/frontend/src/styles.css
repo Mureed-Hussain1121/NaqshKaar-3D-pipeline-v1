@@ -40,3 +40,16 @@
   background: var(--mantine-color-white); border: 1px solid var(--mantine-color-default-border);
 }
 .picture-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.viewer.lit { background: #efeae2; } /* the app's wall colour: the light was tuned against it */
+.stage { cursor: pointer; text-align: start; font: inherit; color: inherit; background: var(--mantine-color-body); }
+.stage[aria-pressed="true"] { border-color: var(--mantine-primary-color-filled); box-shadow: 0 0 0 2px var(--mantine-primary-color-light); }
+.checker { background: repeating-conic-gradient(#d9d9d9 0% 25%, #fff 0% 50%) 50% / 20px 20px; }
+.review-grid { display: grid; gap: var(--mantine-spacing-md); grid-template-columns: minmax(220px, 1fr) minmax(360px, 2fr) minmax(260px, 1fr); align-items: start; }
+@media (max-width: 1100px) { .review-grid { grid-template-columns: 1fr; } }
+.photo { width: 100%; height: 300px; border-radius: var(--mantine-radius-md); border: 1px solid var(--mantine-color-default-border); overflow: hidden; background-color: #fff; }
+.photo img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.thumb-button { padding: 0; width: 64px; height: 64px; border: 2px solid var(--mantine-color-default-border); border-radius: var(--mantine-radius-sm); overflow: hidden; background: #fff; cursor: pointer; }
+.thumb-button img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.thumb-button[aria-pressed="true"] { border-color: var(--mantine-primary-color-filled); }
+.mask-canvas { width: 100%; max-height: 65vh; object-fit: contain; touch-action: none; cursor: crosshair; display: block; border-radius: var(--mantine-radius-sm); }
+kbd { font: 600 11px ui-monospace, monospace; border: 1px solid var(--mantine-color-default-border); border-radius: 4px; padding: 0 5px; }

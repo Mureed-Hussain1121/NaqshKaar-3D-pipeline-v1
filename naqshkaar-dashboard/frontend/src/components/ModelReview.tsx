@@ -42,6 +42,7 @@ export default function ModelReview({ asset, productId }: { asset: Asset; produc
   const [rejecting, setRejecting] = useState(false);
   const [ticked, setTicked] = useState<boolean[]>(LOOK_FOR.map(() => false));
   const [note, setNote] = useState("");
+  const [stretchOk, setStretchOk] = useState(false);
   const refresh = () => {
     for (const key of [["product", productId], ["products"], ["stats"], ["publish"]]) {
       queryClient.invalidateQueries({ queryKey: key });
@@ -146,6 +147,13 @@ export default function ModelReview({ asset, productId }: { asset: Asset; produc
               onChange={(e) => setTicked(ticked.map((t, j) => (j === i ? e.currentTarget.checked : t)))}
             />
           ))}
+          {asset.needs_stretch_look && (
+            <Checkbox
+              label="I compared both shapes on the Review page; the stretch is acceptable"
+              checked={stretchOk}
+              onChange={(e) => setStretchOk(e.currentTarget.checked)}
+            />
+          )}
           {warned.length > 0 && (
             <Alert color="yellow" icon={<IconAlertTriangle aria-hidden />}>
               {warned.map((c) => c.label + (c.message ? `: ${c.message}` : "")).join(" · ")}
@@ -153,7 +161,7 @@ export default function ModelReview({ asset, productId }: { asset: Asset; produc
           )}
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setApproving(false)}>Cancel</Button>
-            <Button color="teal" disabled={!ticked.every(Boolean)} loading={act.isPending} onClick={() => act.mutate(() => api.review(asset.id, "approve"))}>
+            <Button color="teal" disabled={!ticked.every(Boolean) || (asset.needs_stretch_look && !stretchOk)} loading={act.isPending} onClick={() => act.mutate(() => api.review(asset.id, "approve", { stretch_ok: stretchOk }))}>
               Approve
             </Button>
           </Group>
@@ -166,7 +174,7 @@ export default function ModelReview({ asset, productId }: { asset: Asset; produc
           <Text size="xs" c="dimmed">The product then needs a new model: try another picture or engine.</Text>
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setRejecting(false)}>Cancel</Button>
-            <Button color="red" loading={act.isPending} onClick={() => act.mutate(() => api.review(asset.id, "reject", note))}>Reject</Button>
+            <Button color="red" loading={act.isPending} onClick={() => act.mutate(() => api.review(asset.id, "reject", { note }))}>Reject</Button>
           </Group>
         </Stack>
       </Modal>

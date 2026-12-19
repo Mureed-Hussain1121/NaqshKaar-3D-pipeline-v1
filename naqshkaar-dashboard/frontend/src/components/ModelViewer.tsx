@@ -1,29 +1,49 @@
-// 3D preview of a generated model. The pink box is the product's real size from the store
+// 3D preview of a model in the app's own light (appLighting.ts). The pink box is the product's real size from the store
 // (width = X, height = Y, depth = Z, front facing +Z, as the engines output).
-//
-// A raw engine model has no real scale yet (TRELLIS outputs about one unit across); the scale check
-// that resizes the file itself comes later. "Show at the product's real size" previews that: it
-// stretches the model to the store's W x D x H so you can judge proportions now.
 import { Alert, Group, Stack, Switch, Text } from "@mantine/core";
 import { Bounds, Edges, Grid, Html, OrbitControls, useGLTF } from "@react-three/drei";
 import { Canvas, useThree } from "@react-three/fiber";
-import { IconAlertTriangle } from "../icons";
 import { Component, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import * as THREE from "three";
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import dracoWasm from "three/examples/jsm/libs/draco/gltf/draco_decoder.wasm?url";
+import dracoGlue from "three/examples/jsm/libs/draco/gltf/draco_wasm_wrapper.js?raw";
+import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
+
+import { lightScene, makeGroundShadow, tameMaterials } from "../appLighting";
+import { IconAlertTriangle } from "../icons";
 
 export interface TargetCm { width: number | null; depth: number | null; height: number | null }
+export interface PerAxis { width: number; depth: number; height: number }
 
-const complete = (t?: TargetCm): t is { width: number; depth: number; height: number } =>
-  !!t && !!t.width && !!t.depth && !!t.height;
+const complete = (t?: TargetCm): t is PerAxis => !!t && !!t.width && !!t.depth && !!t.height;
 
-function Model({ url, fitTo, onExtents }: {
+// The decoder ships with this page: the dashboard works without the internet, and nothing is asked of a CDN.
+let draco: DRACOLoader | null = null;
+function dracoLoader(): DRACOLoader {
+  draco ??= new DRACOLoader().setDecoderPath("");
+  // three 0.170 takes a folder; give it the two files under the names it asks for
+  const manager = new THREE.LoadingManager();
+  const glue = URL.createObjectURL(new Blob([dracoGlue], { type: "text/javascript" }));
+  manager.setURLModifier((url) => (url.endsWith(".wasm") ? dracoWasm : url.endsWith("draco_wasm_wrapper.js") ? glue : url));
+  draco.manager = manager;
+  return draco;
+}
+const sharedDraco = dracoLoader();
+
+function Model({ url, fitTo, undo, onExtents }: {
   url: string;
-  fitTo: { width: number; depth: number; height: number } | null; // metres
+  fitTo: PerAxis | null; // metres
+  undo: PerAxis | null; // take this stretch out again: the shape as it was generated
   onExtents: (size: THREE.Vector3) => void;
 }) {
-  const { scene } = useGLTF(url);
-  const object = useMemo(() => scene.clone(true), [scene]);
+  const { scene } = useGLTF(url, false, true, (loader) => {
+    loader.setDRACOLoader(sharedDraco as unknown as Parameters<typeof loader.setDRACOLoader>[0]);
+  });
+  const object = useMemo(() => {
+    const copy = scene.clone(true);
+    tameMaterials(copy);
+    return copy;
+  }, [scene]);
   const box = useMemo(() => new THREE.Box3().setFromObject(object), [object]);
   const size = useMemo(() => box.getSize(new THREE.Vector3()), [box]);
   const center = useMemo(() => box.getCenter(new THREE.Vector3()), [box]);
@@ -31,30 +51,24 @@ function Model({ url, fitTo, onExtents }: {
 
   const scale = fitTo
     ? new THREE.Vector3(fitTo.width / (size.x || 1), fitTo.height / (size.y || 1), fitTo.depth / (size.z || 1))
-    : new THREE.Vector3(1, 1, 1);
+    : undo
+      ? new THREE.Vector3(1 / undo.width, 1 / undo.height, 1 / undo.depth)
+      : new THREE.Vector3(1, 1, 1);
+  const shadow = useMemo(() => makeGroundShadow(size.x * scale.x, size.z * scale.z), [size, scale.x, scale.z]);
   // Stand the model on the floor (y = 0), centred on the origin.
   return (
-    <group scale={scale}>
-      <primitive object={object} position={[-center.x, -box.min.y, -center.z]} />
-    </group>
+    <>
+      <group scale={scale}>
+        <primitive object={object} position={[-center.x, -box.min.y, -center.z]} />
+      </group>
+      <primitive object={shadow} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0]} />
+    </>
   );
 }
 
-// glTF materials default to fully metallic, and a metal shows only what it reflects: with nothing
-// around it, it renders nearly black. A neutral room, built in code (nothing is downloaded), gives it
-// something to reflect, the standard lighting of model viewers.
-function NeutralEnvironment() {
+function AppLight() {
   const { gl, scene } = useThree();
-  useEffect(() => {
-    const pmrem = new THREE.PMREMGenerator(gl);
-    const environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environment = environment;
-    return () => {
-      scene.environment = null;
-      environment.dispose();
-      pmrem.dispose();
-    };
-  }, [gl, scene]);
+  useEffect(() => lightScene(scene, gl), [gl, scene]);
   return null;
 }
 
@@ -66,7 +80,7 @@ function RealSizeBox({ w, d, h }: { w: number; d: number; h: number }) {
         <meshBasicMaterial transparent opacity={0} depthWrite={false} />
         <Edges color="#e64980" />
       </mesh>
-      <Html position={[0, 0.01, d / 2 + 0.12]} center style={{ pointerEvents: "none" }}>
+      <Html position={[0, 0.01, d / 2 + 0.12]} center zIndexRange={[10, 0]} style={{ pointerEvents: "none" }}>
         <span style={{ font: "600 11px system-ui", color: "#e64980", background: "rgba(255,255,255,.9)", padding: "1px 6px", borderRadius: 8 }}>
           front
         </span>
@@ -92,6 +106,42 @@ class ViewerBoundary extends Component<{ children: ReactNode }, { error: string 
   }
 }
 
+export interface StageProps {
+  url: string;
+  target?: TargetCm;
+  fit?: boolean;
+  undo?: PerAxis | null;
+  showBox?: boolean;
+  height?: number | string;
+  onExtents?: (size: THREE.Vector3) => void;
+  label?: string;
+}
+
+const ignore = () => undefined;
+
+/** The picture itself: the model, its light, its shadow and the size box. */
+export function ModelStage({ url, target, fit = false, undo = null, showBox = true, height, onExtents = ignore, label }: StageProps) {
+  const m = complete(target) ? { width: target.width / 100, depth: target.depth / 100, height: target.height / 100 } : null;
+  return (
+    <ViewerBoundary key={url}>
+      <div className="viewer lit" style={height ? { height } : undefined} role="img"
+        aria-label={label ?? "3D preview of the generated model. Drag to rotate, scroll to zoom."}>
+        <Canvas camera={{ position: [1.8, 1.4, 2.2], fov: 45 }} dpr={[1, 2]}>
+          <AppLight />
+          <Suspense fallback={null}>
+            <Bounds fit clip observe margin={1.2}>
+              <Model url={url} fitTo={fit ? m : null} undo={undo} onExtents={onExtents} />
+              {m && showBox && <RealSizeBox w={m.width} d={m.depth} h={m.height} />}
+            </Bounds>
+          </Suspense>
+          <Grid args={[10, 10]} position={[0, -0.002, 0]} cellSize={0.1} sectionSize={1} fadeDistance={12} infiniteGrid cellColor="#c9c2b8" sectionColor="#a39b90" />
+          <OrbitControls makeDefault />
+        </Canvas>
+      </div>
+    </ViewerBoundary>
+  );
+}
+
 export default function ModelViewer({ url, target, fitted = false }: { url: string; target?: TargetCm; fitted?: boolean }) {
   // `fitted`: the file itself is already at the product's real size (it was checked), so it is
   // shown as it is; otherwise it can be stretched to the size as a preview.
@@ -99,27 +149,10 @@ export default function ModelViewer({ url, target, fitted = false }: { url: stri
   const [fit, setFit] = useState(hasTarget && !fitted);
   const [raw, setRaw] = useState<THREE.Vector3 | null>(null);
   useEffect(() => setRaw(null), [url]);
-  const m = hasTarget ? { width: target.width / 100, depth: target.depth / 100, height: target.height / 100 } : null;
 
   return (
     <Stack gap="xs">
-      <ViewerBoundary>
-        <div className="viewer" role="img" aria-label="3D preview of the generated model. Drag to rotate, scroll to zoom.">
-          <Canvas camera={{ position: [1.8, 1.4, 2.2], fov: 45 }} dpr={[1, 2]}>
-            <NeutralEnvironment />
-            <hemisphereLight args={["#ffffff", "#8a8a8a", 0.6]} />
-            <directionalLight position={[3, 5, 4]} intensity={1.2} />
-            <Suspense fallback={null}>
-              <Bounds fit clip observe margin={1.25}>
-                <Model url={url} fitTo={fit ? m : null} onExtents={setRaw} />
-                {m && <RealSizeBox w={m.width} d={m.depth} h={m.height} />}
-              </Bounds>
-            </Suspense>
-            <Grid args={[10, 10]} cellSize={0.1} sectionSize={1} fadeDistance={12} infiniteGrid cellColor="#999" sectionColor="#666" />
-            <OrbitControls makeDefault />
-          </Canvas>
-        </div>
-      </ViewerBoundary>
+      <ModelStage url={url} target={target} fit={fit} onExtents={setRaw} />
       <Group justify="space-between" gap="xs">
         {fitted ? (
           <Text size="xs" c="dimmed">Shown as checked: the file is at the product's real size.</Text>

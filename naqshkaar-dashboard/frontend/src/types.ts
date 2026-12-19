@@ -86,6 +86,23 @@ export interface Asset {
   target_dimensions_cm: { width: number | null; depth: number | null; height: number | null };
   runtime_meta: Record<string, unknown>;
   file_url: string;
+  web_file_url: string | null; // the light file: exactly what the app loads
+  web_size_bytes: number | null;
+  web_triangles: number | null;
+  candidate: number;
+  picture_id: number | null;
+  worker_scores: Record<string, unknown>;
+  metrics: {
+    score?: number;
+    correction?: { width: number; depth: number; height: number };
+    colour_difference?: number;
+    metal_share?: number;
+    texture_px?: number;
+    sharpness?: number;
+    loose?: { share: number; count: number };
+  };
+  needs_stretch_look: boolean;
+  reject_reason: string | null;
   created_at: string;
 }
 
@@ -186,3 +203,69 @@ export interface PublishResult {
   model_path: string | null;
   thumbnail_path: string | null;
 }
+
+export type Corner = [number, number];
+
+export interface Picture {
+  id: number;
+  product_id: number;
+  source_url: string;
+  listed: boolean;
+  width_px: number | null;
+  height_px: number | null;
+  score: number | null;
+  scores: Record<string, number>;
+  original_url: string | null;
+  cutout_url: string | null;
+  mask_url: string | null;
+  corners: Corner[] | null;
+  made_by: string | null;
+  edited_by: string | null;
+  chosen: boolean;
+  chosen_by: string | null;
+  accepted_by: string | null;
+  problems: string[];
+  error: string | null;
+}
+
+export type Stage = "scraped" | "size_ok" | "picture_ok" | "queued" | "generated" | "reviewed" | "published";
+export type Who = "dashboard" | "person" | "gpu" | "store" | "nobody";
+
+export interface FlowItem {
+  product_id: number;
+  title: string;
+  store: string | null;
+  category: string | null;
+  price: string | null;
+  in_stock: boolean | null;
+  product_url: string;
+  asset_id: string | null;
+  stage: Stage;
+  who: Who;
+  action: string;
+  blocker: string | null;
+}
+
+export interface FlowOverview {
+  stages: { code: Stage; here: number }[];
+  waiting_for: Partial<Record<Who, number>>;
+  selected: number;
+  showing: "all" | "selected";
+  items: FlowItem[];
+}
+
+export interface FlowRun {
+  queued: number; built: number; checked: number; stale: number; problems: string[] | null;
+}
+
+export interface ReviewItem {
+  product: Pick<ProductSummary,
+    "id" | "title" | "store" | "category" | "price" | "currency" | "dimensions" | "color" | "material" | "product_url" | "review_reasons">;
+  is_flat: boolean;
+  is_set: boolean;
+  pictures: Picture[];
+  candidates: Asset[];
+  step: { stage: Stage; action: string; blocker: string | null };
+}
+
+export interface ReviewList { items: ReviewItem[]; reject_reasons: Record<string, string> }

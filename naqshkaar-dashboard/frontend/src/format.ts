@@ -1,5 +1,5 @@
 // Words, colours and number formats used across the UI, in one place so they stay consistent.
-import type { Confidence, Dimensions, JobStatus, Status3D } from "./types";
+import type { Confidence, Dimensions, JobStatus, Stage, Status3D, Who } from "./types";
 
 export const STATUS_3D: Record<Status3D, { label: string; color: string; help: string }> = {
   none: { label: "No model", color: "gray", help: "No 3D model has been generated yet." },
@@ -112,6 +112,36 @@ const REASONS: Record<string, ReasonText> = {
     help: () => "The page lists several sizes (for example 2- and 3-seater); the first one was used.",
     fix: SET_SIZE,
   },
+  variant_picture_unknown: {
+    label: "Which picture?",
+    help: () => "It is not certain which picture shows this colour or size: choose it on the Review page.",
+  },
+  set_parts_missing: { label: "Set without part sizes", help: () => "The page does not give each part of the set its own size." },
+  dimension_implausible: {
+    label: "Impossible size",
+    help: (d) => `The ${listAxes(d)} cannot be right for this kind of product. Check the store page.`,
+    fix: SET_SIZE,
+  },
+  dimension_name_mismatch: {
+    label: "Size and name disagree",
+    help: () => "The listed size does not match the size in the product's name.",
+    fix: SET_SIZE,
+  },
+  dimension_axes_swapped: {
+    label: "Sides mixed up",
+    help: () => "Width, depth and height seem to be in another order on the store page.",
+    fix: SET_SIZE,
+  },
+  dimension_looks_like_inches: {
+    label: "Inches as cm?",
+    help: () => "The size looks like inches written as centimetres.",
+    fix: SET_SIZE,
+  },
+  dimension_one_module: {
+    label: "One module only",
+    help: () => "The size seems to be that of one module, not of the whole product.",
+    fix: SET_SIZE,
+  },
   dimension_conflict: { label: "Sizes disagree", help: () => "Two parts of the page give different sizes.", fix: SET_SIZE },
   dimension_axes_ambiguous: {
     label: "Width or depth unclear",
@@ -200,4 +230,22 @@ export const PUBLISH_STATE: Record<string, { label: string; color: string }> = {
   update_ready: { label: "Newer model to publish", color: "blue" },
   blocked: { label: "Cannot publish yet", color: "orange" },
   published_blocked: { label: "In Naqshkaar, needs attention", color: "orange" },
+};
+
+export const STAGE: Record<Stage, string> = {
+  scraped: "Scraped",
+  size_ok: "Size ok",
+  picture_ok: "Picture ok",
+  queued: "Queued",
+  generated: "Generated",
+  reviewed: "Reviewed",
+  published: "Published",
+};
+
+export const WHO: Record<Who, { label: string; color: string }> = {
+  person: { label: "You", color: "orange" },
+  dashboard: { label: "Dashboard", color: "blue" },
+  gpu: { label: "GPU worker", color: "grape" },
+  store: { label: "Store", color: "gray" },
+  nobody: { label: "Done", color: "teal" },
 };

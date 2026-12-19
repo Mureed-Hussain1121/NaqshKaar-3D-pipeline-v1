@@ -170,10 +170,23 @@ def cut_out(db: Session, storage: Storage, remover: cutout.Remover, pictures: li
         else:
             todo.append((picture, img))
     if todo:
-        masks = remover.masks([storage.path(p.stored_path) for p, _ in todo])
-        for (picture, img), mask in zip(todo, masks, strict=True):
+        # colours of one product often share a picture: the same file is cut out once, also across products
+        files = list(dict.fromkeys(p.stored_path for p, _ in todo))
+        known = {path: storage.path(_raw_mask(path, remover)) for path in files}
+        new = [path for path in files if not known[path].is_file()]
+        for path, mask in zip(new, remover.masks([storage.path(p) for p in new]) if new else [], strict=True):
+            storage.write(_raw_mask(path, remover), cutout.png(mask))
+        for picture, img in todo:
+            with Image.open(known[picture.stored_path]) as raw:
+                mask = raw.convert("L").copy()
             _finish(db, storage, picture, img, mask, remover.name, remover.licence)
     return len(todo)
+
+
+def _raw_mask(stored_path: str, remover: cutout.Remover) -> str:
+    """Where the remover's own mask of this file is kept, before it is cleaned for one product."""
+    tool = hashlib.sha256(remover.name.encode()).hexdigest()[:8]
+    return f"masks/raw/{stored_path.rsplit('/', 1)[-1]}-{tool}.png"
 
 
 def _finish(db: Session, storage: Storage, picture: ProductPicture, img: Image.Image, mask: Image.Image,

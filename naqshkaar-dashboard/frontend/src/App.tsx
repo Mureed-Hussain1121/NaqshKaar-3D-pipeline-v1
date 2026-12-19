@@ -5,9 +5,11 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { api, ApiError } from "./api";
 import Shell from "./components/Shell";
 import CataloguePage from "./pages/CataloguePage";
+import FlowPage from "./pages/FlowPage";
 import GeneratePage from "./pages/GeneratePage";
 import JobsPage from "./pages/JobsPage";
 import PublishPage from "./pages/PublishPage";
+import ReviewPage from "./pages/ReviewPage";
 import SignInPage from "./pages/SignInPage";
 
 export default function App() {
@@ -37,7 +39,10 @@ export default function App() {
   return (
     <Shell userName={session.data.name}>
       <Routes>
-        <Route path="/" element={<Navigate to="/catalogue" replace />} />
+        <Route path="/" element={<Navigate to="/flow" replace />} />
+        <Route path="/flow" element={<FlowPage />} />
+        <Route path="/review" element={<ReviewPage />} />
+        <Route path="/review/:productId" element={<ReviewPage />} />
         <Route path="/catalogue" element={<CataloguePage />} />
         <Route path="/generate" element={<GeneratePage />} />
         <Route path="/generate/:productId" element={<GeneratePage />} />

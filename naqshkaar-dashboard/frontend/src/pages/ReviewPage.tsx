@@ -1,0 +1,326 @@
+// One page to review models quickly: photo, cut-out, the model in the app's light with its size box, every candidate,
+// and one key for each decision. Products that only need a look at their cut-out come after the finished models.
+import { Alert, Anchor, Badge, Button, Group, List, Modal, Paper, SegmentedControl, Skeleton, Stack, Text, Textarea, Title, Tooltip } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+
+import { api } from "../api";
+import CutoutEditor from "../components/CutoutEditor";
+import { LazyModelStage } from "../components/LazyModelViewer";
+import { ASSET_STATUS, explainReason, formatBytes, formatPrice, formatSize, sizedImage } from "../format";
+import { IconAlertTriangle, IconCheck, IconKeyboard, IconRefresh, IconRotateClockwise, IconX } from "../icons";
+import { actionFor, KEYS } from "../reviewKeys";
+import type { Asset, Check, ReviewItem } from "../types";
+
+const APPROVING_MEANS = [
+  "It is this product, and nothing else was built in (no plant, rug, wall or cushion)",
+  "It stands upright and its front faces the pink “front” label",
+  "Shape, colours and surface look like the photo",
+];
+const ORDER = { fail: 0, warn: 1, pass: 2, pending: 3 } as const;
+
+function Checks({ checks }: { checks: Check[] }) {
+  const [all, setAll] = useState(false);
+  const shown = checks.filter((c) => c.code !== "visual_review").sort((a, b) => ORDER[a.outcome] - ORDER[b.outcome]);
+  const loud = shown.filter((c) => c.outcome !== "pass");
+  return (
+    <Stack gap={4}>
+      {(all ? shown : loud).map((c) => (
+        <Text key={c.code} size="sm" c={c.outcome === "fail" ? "red" : c.outcome === "warn" ? "orange" : undefined}>
+          <b>{c.outcome === "fail" ? "Failed: " : c.outcome === "warn" ? "Look: " : ""}{c.label}</b> {c.message}
+        </Text>
+      ))}
+      {loud.length === 0 && <Text size="sm" c="teal">All {shown.length} checks passed.</Text>}
+      <Anchor component="button" type="button" size="xs" onClick={() => setAll(!all)}>{all ? "Show less" : `Show all ${shown.length} checks`}</Anchor>
+    </Stack>
+  );
+}
+
+function Numbers({ a }: { a: Asset }) {
+  const rows: [string, string][] = [
+    ["Score", a.metrics.score !== undefined ? String(a.metrics.score) : "—"],
+    ["Stretch", a.distortion ? `×${a.distortion.toFixed(3)}` : "—"],
+    ["Colour distance", a.metrics.colour_difference !== undefined ? String(a.metrics.colour_difference) : "—"],
+    ["Triangles", a.web_triangles?.toLocaleString() ?? "—"],
+    ["File", a.web_size_bytes ? formatBytes(a.web_size_bytes) : "—"],
+    ["Turned", `${(a.auto_yaw_deg + a.yaw_deg) % 360}°`],
+  ];
+  return (
+    <Group gap="md">
+      {rows.map(([k, v]) => <div key={k}><Text size="xs" c="dimmed">{k}</Text><Text size="sm" fw={600} className="numeric">{v}</Text></div>)}
+    </Group>
+  );
+}
+
+export default function ReviewPage() {
+  const { productId } = useParams();
+  const only = productId ? Number(productId) : null;
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const list = useQuery({
+    queryKey: ["review", only],
+    queryFn: () => (only ? api.reviewOne(only) : api.reviewList(false)),
+    refetchInterval: 15_000,
+  });
+  const items = useMemo(() => list.data?.items ?? [], [list.data]);
+  const reasons = Object.entries(list.data?.reject_reasons ?? {});
+
+  const [currentId, setCurrentId] = useState<number | null>(null);
+  const [candidate, setCandidate] = useState(0);
+  const [compare, setCompare] = useState(false);
+  const [box, setBox] = useState(true);
+  const [side, setSide] = useState<"photo" | "cutout">("cutout");
+  const [rejecting, setRejecting] = useState(false);
+  const [note, setNote] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [help, setHelp] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  const index = Math.max(0, items.findIndex((i) => i.product.id === currentId));
+  const item: ReviewItem | undefined = items[index];
+  const asset = item?.candidates[candidate] ?? item?.candidates[0];
+  const picture = item?.pictures.find((p) => p.chosen) ?? item?.pictures[0];
+  const open = (next: ReviewItem | undefined) => {
+    setCurrentId(next?.product.id ?? null);
+    setCandidate(0);
+    setCompare(false);
+    setRejecting(false);
+    setNote("");
+  };
+  // Stay on this product when the list is refreshed, even if others joined it.
+  useEffect(() => {
+    if (currentId === null && items.length) setCurrentId(items[0].product.id);
+  }, [items, currentId]);
+
+  const refresh = () => {
+    for (const key of [["review"], ["flow"], ["products"], ["product"], ["stats"], ["publish"], ["jobs"]]) {
+      void queryClient.invalidateQueries({ queryKey: key });
+    }
+  };
+  const act = useMutation({
+    mutationFn: async ({ run }: { run: () => Promise<unknown>; done: string; leave?: boolean }) => run(),
+    onSuccess: (_r, { done, leave }) => {
+      notifications.show({ color: "teal", message: done, autoClose: 2000 });
+      if (leave) {
+        if (only) navigate("/review");
+        open(items[index + 1] ?? items[index - 1]);
+        heading.current?.focus();
+      }
+      refresh();
+    },
+    onError: (e) => {
+      notifications.show({ color: "red", title: "Not done", message: (e as Error).message });
+      refresh();
+    },
+  });
+
+  const canApprove = asset?.status === "in_review";
+  const approve = (stretchOk: boolean) =>
+    asset && canApprove && act.mutate({ run: () => api.review(asset.id, "approve", { stretch_ok: stretchOk }), done: "Approved", leave: true });
+  const reject = (reason: string) => {
+    if (!asset || !item) return;
+    // the other candidates of this try stay: the next best one is shown
+    const others = item.candidates.some((c) => c.id !== asset.id && c.status === "in_review");
+    act.mutate({ run: () => api.review(asset.id, "reject", { reason, note: note || undefined }), done: "Rejected", leave: !others });
+    setRejecting(false);
+    setCandidate(0);
+  };
+  const turn = (degrees: number) => asset && act.mutate({ run: () => api.turn(asset.id, degrees), done: `Turned ${degrees}°; it is checked again` });
+  const regenerate = () =>
+    item && act.mutate({ run: () => api.regenerate(item.product.id, picture ? { picture_id: picture.id } : {}), done: item.is_flat ? "Built again" : "A new job is queued", leave: !item.is_flat });
+
+  const keys = (e: KeyboardEvent) => {
+    const typing = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    // Enter on a focused button belongs to that button
+    const onButton = e.key === "Enter" && e.target instanceof HTMLElement && /^(BUTTON|A)$/.test(e.target.tagName);
+    const action = actionFor(e.key, {
+      choosingReason: rejecting, comparing: compare, needsStretchLook: !!asset?.needs_stretch_look && canApprove,
+      busy: (typing && e.key !== "Escape") || onButton || editing || help || act.isPending || !item,
+    }, e.ctrlKey || e.metaKey || e.altKey);
+    if (!action) return;
+    e.preventDefault();
+    switch (action.do) {
+      case "approve": approve(false); break;
+      case "confirmStretch": approve(true); break;
+      case "rejectMenu": if (asset) setRejecting(true); break;
+      case "reason": if (reasons[action.index]) reject(reasons[action.index][0]); break;
+      case "turn": turn(90); break;
+      case "turnAround": turn(180); break;
+      case "regenerate": regenerate(); break;
+      case "compare": if (asset?.metrics.correction) setCompare(asset.needs_stretch_look && e.key.toLowerCase() === "a" ? true : !compare); break;
+      case "box": setBox(!box); break;
+      case "photo": setSide(side === "photo" ? "cutout" : "photo"); break;
+      case "cutout": if (picture?.cutout_url) setEditing(true); break;
+      case "help": setHelp(true); break;
+      case "close": setRejecting(false); setCompare(false); break;
+      case "next": open(items[Math.min(items.length - 1, index + 1)]); break;
+      case "previous": open(items[Math.max(0, index - 1)]); break;
+      case "nextCandidate": setCandidate((c) => Math.min((item?.candidates.length ?? 1) - 1, c + 1)); break;
+      case "previousCandidate": setCandidate((c) => Math.max(0, c - 1)); break;
+    }
+  };
+  const latest = useRef(keys);
+  latest.current = keys;
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => latest.current(e);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  if (list.isPending) return <Skeleton h={500} />;
+  if (list.error) return <Alert color="red" icon={<IconAlertTriangle aria-hidden />}>{(list.error as Error).message}</Alert>;
+  if (!item) {
+    return (
+      <Stack align="flex-start">
+        <Title order={2}>Nothing to review</Title>
+        <Text c="dimmed">New models appear here as soon as they are checked.</Text>
+        <Button component={Link} to="/flow" variant="default">Open the flow</Button>
+      </Stack>
+    );
+  }
+
+  const p = item.product;
+  const url = asset?.web_file_url ?? asset?.file_url;
+  return (
+    <Stack gap="sm">
+      <Group justify="space-between" align="flex-start">
+        <div>
+          <Title order={3} ref={heading} tabIndex={-1}>{p.title}</Title>
+          <Text size="sm" c="dimmed">
+            {formatSize(p.dimensions)} · {formatPrice(p.price, p.currency)}{p.material && ` · ${p.material}`}{p.color && ` · ${p.color}`} ·{" "}
+            <Anchor href={p.product_url} target="_blank" rel="noopener noreferrer" size="sm">store page</Anchor>
+          </Text>
+        </div>
+        <Group gap="xs">
+          {only ? <Button component={Link} to="/review" size="xs" variant="default">All to review</Button> : (
+            <>
+              <Button size="xs" variant="default" disabled={index === 0} onClick={() => open(items[index - 1])}>Previous</Button>
+              <Text size="sm" className="numeric">{index + 1} of {items.length}</Text>
+              <Button size="xs" variant="default" disabled={index >= items.length - 1} onClick={() => open(items[index + 1])}>Next</Button>
+            </>
+          )}
+          <Button size="xs" variant="subtle" leftSection={<IconKeyboard size={16} aria-hidden />} onClick={() => setHelp(true)}>Keys</Button>
+        </Group>
+      </Group>
+      {item.step.blocker && <Alert color="orange" p="xs" icon={<IconAlertTriangle aria-hidden />}>{item.step.blocker} <b>{item.step.action}.</b></Alert>}
+
+      <div className="review-grid">
+        <Stack gap="xs">
+          <SegmentedControl size="xs" value={side} onChange={(v) => setSide(v as "photo" | "cutout")}
+            data={[{ value: "cutout", label: "Cut-out" }, { value: "photo", label: "Photo" }]} />
+          <div className={`photo ${side === "cutout" ? "checker" : ""}`}>
+            {picture ? (
+              <img alt={side === "cutout" ? "The product cut out of the photo" : "The store's photo"}
+                src={(side === "cutout" ? picture.cutout_url : null) ?? picture.original_url ?? sizedImage(picture.source_url, 800) ?? ""} />
+            ) : <Text p="md" size="sm" c="dimmed">No picture yet.</Text>}
+          </div>
+          {picture && picture.problems.length > 0 && <Text size="sm" c="orange">{picture.problems.join(" ")}</Text>}
+          <Group gap="xs">
+            <Button size="xs" variant="default" disabled={!picture?.cutout_url} onClick={() => setEditing(true)}>Correct the cut-out</Button>
+            {picture?.cutout_url && picture.problems.length > 0 && (
+              <Button size="xs" color="teal" loading={act.isPending}
+                onClick={() => act.mutate({ run: () => api.acceptPicture(picture.id), done: "Cut-out accepted", leave: !asset })}>
+                The cut-out is good
+              </Button>
+            )}
+          </Group>
+          <Group gap={6} role="group" aria-label="The product's pictures, best first">
+            {item.pictures.map((x) => (
+              <Tooltip key={x.id} label={x.error ?? `Score ${x.score ?? 0}${x.cutout_url ? "" : "; cut out on the next run"}`}>
+                <button type="button" className="thumb-button" aria-pressed={x.chosen} disabled={!!x.error || act.isPending}
+                  aria-label={`Use this picture (score ${x.score ?? 0})`}
+                  onClick={() => !x.chosen && act.mutate({ run: () => api.choosePicture(x.id), done: "Picture chosen. Regenerate to use it." })}>
+                  <img src={x.cutout_url ?? sizedImage(x.source_url, 128) ?? ""} alt="" loading="lazy" />
+                </button>
+              </Tooltip>
+            ))}
+          </Group>
+        </Stack>
+
+        <Stack gap="xs">
+          {!asset || !url ? (
+            <Paper withBorder p="xl"><Text c="dimmed">No model yet. Put the picture right first; the model is made from it.</Text></Paper>
+          ) : compare && asset.metrics.correction ? (
+            <Group grow gap="xs" align="flex-start">
+              <div>
+                <LazyModelStage url={url} undo={asset.metrics.correction} showBox={false} height={440} label="The shape as it was generated" />
+                <Text size="xs" ta="center">As generated</Text>
+              </div>
+              <div>
+                <LazyModelStage url={url} showBox={false} height={440} label="The shape fitted to the listed size" />
+                <Text size="xs" ta="center">Fitted to the listed size (×{asset.distortion?.toFixed(3)})</Text>
+              </div>
+            </Group>
+          ) : (
+            <LazyModelStage url={url} target={asset.target_dimensions_cm} showBox={box} height={440} />
+          )}
+          {item.candidates.length > 1 && (
+            <Group gap="xs" role="group" aria-label="Candidates, best first">
+              {item.candidates.map((c, i) => (
+                <Button key={c.id} size="compact-sm" variant={c.id === asset?.id ? "filled" : "default"} aria-pressed={c.id === asset?.id}
+                  color={c.status === "needs_correction" || c.status === "rejected" ? "orange" : undefined} onClick={() => setCandidate(i)}>
+                  Candidate {c.candidate + 1} · {c.metrics.score ?? 0}
+                </Button>
+              ))}
+            </Group>
+          )}
+          {asset && <Numbers a={asset} />}
+          {asset && <Text size="xs" c="dimmed">In the app's own light. {asset.web_file_url ? "This is the file the app will load." : "The light file is not made yet."}</Text>}
+        </Stack>
+
+        <Stack gap="sm">
+          {asset && (
+            <>
+              <Group gap="xs">
+                <Badge variant="light" size="lg" color={ASSET_STATUS[asset.status]?.color}>{ASSET_STATUS[asset.status]?.label}</Badge>
+                {asset.engine && <Badge variant="outline" color="gray">{asset.engine}</Badge>}
+              </Group>
+              <Checks checks={asset.checks} />
+              {asset.needs_stretch_look && canApprove && !compare && (
+                <Button color="orange" variant="light" onClick={() => setCompare(true)}>Compare both shapes first</Button>
+              )}
+              {canApprove && (!asset.needs_stretch_look || compare) && (
+                <Button color="teal" size="md" leftSection={<IconCheck size={18} aria-hidden />} loading={act.isPending}
+                  onClick={() => approve(asset.needs_stretch_look)}>
+                  {asset.needs_stretch_look ? "The stretch is fine: approve" : "Approve"}
+                </Button>
+              )}
+              {canApprove && <List size="xs" c="dimmed" spacing={2}>{APPROVING_MEANS.map((m) => <List.Item key={m}>{m}</List.Item>)}</List>}
+              <Group gap="xs">
+                {["in_review", "needs_correction", "approved", "stale"].includes(asset.status) && (
+                  <Button variant="light" color="red" leftSection={<IconX size={16} aria-hidden />} onClick={() => setRejecting(true)}>Reject</Button>
+                )}
+                <Button variant="default" leftSection={<IconRotateClockwise size={16} aria-hidden />} disabled={act.isPending} onClick={() => turn(90)}>Turn</Button>
+              </Group>
+            </>
+          )}
+          <Button variant="default" leftSection={<IconRefresh size={16} aria-hidden />} disabled={act.isPending || !picture?.cutout_url} onClick={regenerate}>
+            {item.is_flat ? "Build it again" : asset ? "Regenerate" : "Make a model from this picture"}
+          </Button>
+          {p.review_reasons.length > 0 && p.review_reasons.map((r) => {
+            const text = explainReason(r, p.id);
+            return <Text key={r} size="xs" c="orange">{text.label}: {text.help}</Text>;
+          })}
+        </Stack>
+      </div>
+
+      <Modal opened={rejecting} onClose={() => setRejecting(false)} title="What is wrong with it?" centered>
+        <Stack gap="xs">
+          {reasons.map(([code, label], i) => (
+            <Button key={code} variant="default" justify="flex-start" leftSection={<kbd>{i + 1}</kbd>} onClick={() => reject(code)}>{label}</Button>
+          ))}
+          <Textarea label="A note (optional)" value={note} onChange={(e) => setNote(e.currentTarget.value)} autosize minRows={1} />
+        </Stack>
+      </Modal>
+      <Modal opened={help} onClose={() => setHelp(false)} title="Keys" centered>
+        <Stack gap={6}>{KEYS.map(([k, what]) => <Group key={k} gap="sm" wrap="nowrap"><kbd style={{ minWidth: 48, textAlign: "center" }}>{k}</kbd><Text size="sm">{what}</Text></Group>)}</Stack>
+      </Modal>
+      {editing && picture && (
+        <CutoutEditor picture={picture} flat={item.is_flat} onClose={() => setEditing(false)}
+          onSaved={() => { setEditing(false); notifications.show({ color: "teal", message: asset ? "Saved. Regenerate to use the new cut-out." : "Saved." }); refresh(); }} />
+      )}
+    </Stack>
+  );
+}
