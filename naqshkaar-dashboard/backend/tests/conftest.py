@@ -29,7 +29,8 @@ from naqshkaar_dashboard.models import ApiKey, GenerationEngine
 from naqshkaar_dashboard.security import display_prefix, generate_key, hash_key
 
 STUDIO_TABLES = (
-    "studio.publications, studio.sessions, studio.assets, studio.job_inputs, studio.generation_jobs, studio.workers, "
+    "studio.publications, studio.sessions, studio.assets, studio.job_inputs, studio.generation_jobs, "
+    "studio.product_pictures, studio.selected_products, studio.workers, "
     "studio.engines, studio.api_keys"
 )
 STUB_TABLES = "public.product_images, public.products, public.categories, public.stores"
@@ -95,7 +96,7 @@ def db(engine) -> Engine:
         conn.execute(insert(scraper.stores).values(id=1, slug="habitt", name="Habitt"))
         conn.execute(
             insert(scraper.categories).values(
-                id=1, name="Sofas", slug="sofas", parent_id=None, placement_type="floor"
+                id=1, name="Sofas", slug="sofa", parent_id=None, placement_type="floor"
             )
         )
     return engine
@@ -170,6 +171,25 @@ def no_live_supabase(monkeypatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def quick_web_model(request, monkeypatch) -> None:
+    """Most tests do not need Node to make the light file (3 s each): they get the fitted model back as it is.
+    Tests marked `node` run the real tool."""
+    if request.node.get_closest_marker("node"):
+        return
+    from naqshkaar_dashboard import webmodel
+
+    def same(data: bytes):
+        import trimesh
+
+        scene = trimesh.load(io.BytesIO(data), file_type="glb", force="scene")
+        lo, hi = scene.bounds
+        count = sum(len(g.faces) for g in scene.geometry.values())
+        return data, {"triangles": count, "bytes": len(data), "min": lo.tolist(), "max": hi.tolist(), "textures": []}
+
+    monkeypatch.setattr(webmodel, "build", same)
+
+
 # ------------------------------------------------------------------------------ the app
 
 
@@ -179,6 +199,7 @@ def env(db, test_url, tmp_path, monkeypatch) -> Iterator[None]:
     monkeypatch.setenv("DATABASE_URL", test_url)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HOUSEKEEPING_SECONDS", "0")
+    monkeypatch.setenv("APP_CHECK", "off")  # test_app_check.py asks the app itself
     monkeypatch.setenv("FRONTEND_DIST", str(tmp_path / "dist"))  # no built UI unless a test makes one
     get_settings.cache_clear()
     get_engine.cache_clear()

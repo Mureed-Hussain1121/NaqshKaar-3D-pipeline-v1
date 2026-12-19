@@ -6,6 +6,12 @@ list-keys / revoke-key ID     manage keys
 db-check                      database, migration, scraper contract, queue, workers
 serve [--host H] [--port P]   run the API and the web UI
 check-models                  check models waiting now (the server does this by itself)
+select FILE                   work on the products in this list (ids from `catalogue targets --ids`)
+run [--no-queue]              do every step that needs no person: pictures, cut-outs, checks, jobs; safe to repeat
+flow [--all] [--json]         where every product is, what stops it and who does what next
+calibration [--queue]         eight varied products to test the GPU worker with
+replace-list [--output FILE]  rows entered by hand in Supabase next to what would replace them (reads only)
+get-cutout-model [--from F]   download the background remover (224 MB, MIT) and check it
 supabase-check [--key K]      is Supabase reachable and does its table match? (reads only)
 publish ID... | --all-ready [--dry-run] [--overwrite-manual]
 publish-refresh               update price / stock / still-sold of published products
@@ -22,9 +28,15 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from naqshkaar_dashboard import scraper, seeds
 from naqshkaar_dashboard.db import get_engine, session_scope
-from naqshkaar_dashboard.models import KEY_SCOPES, ApiKey, GenerationEngine, GenerationJob
+from naqshkaar_dashboard.models import (
+    ACTIVE_JOB_STATUSES,
+    KEY_SCOPES,
+    ApiKey,
+    GenerationEngine,
+    GenerationJob,
+)
 from naqshkaar_dashboard.security import display_prefix, generate_key, hash_key
-from naqshkaar_dashboard.services import assets, jobs, publish
+from naqshkaar_dashboard.services import assets, flow, jobs, publish
 from naqshkaar_dashboard.storage import get_storage
 from naqshkaar_dashboard.supabase import Supabase, SupabaseError
 
@@ -155,7 +167,9 @@ NAQSHKAAR_COLUMNS = (
     "currency", "price_checked_at", "width", "depth", "height", "dimension_unit", "color", "material",
     "model_path", "thumbnail_path", "model_format", "is_active", "created_at", "updated_at",
 )
-EXTRA_COLUMNS = ("source_product_id", "dimension_source", "dimension_confidence")
+# contract v1; added by docs/supabase/002_catalogue_contract_v1.sql
+EXTRA_COLUMNS = ("source_product_id", "line_id", "variant_label", "in_stock", "dimension_source",
+                 "dimension_confidence", "components")  # fmt: skip
 
 
 def supabase_check(key: str | None) -> int:
@@ -184,10 +198,9 @@ def supabase_check(key: str | None) -> int:
     missing = [c for c in NAQSHKAAR_COLUMNS if c not in row]
     print("Columns Naqshkaar reads: " + ("all present" if not missing else f"MISSING {', '.join(missing)}"))
     extra = [c for c in EXTRA_COLUMNS if c in row]
-    print(f"Extra columns (docs/supabase/001_publish_support.sql): {', '.join(extra) or 'not added yet'}")
-    if s.supabase_extra_columns and len(extra) < len(EXTRA_COLUMNS):
-        print("SUPABASE_EXTRA_COLUMNS=true but the columns are missing: run the SQL first.", file=sys.stderr)
-        missing.append("extra")
+    later = [c for c in EXTRA_COLUMNS if c not in row]
+    print(f"Contract v1 columns: {', '.join(extra) or 'none yet'}"
+          + (f"; not added yet: {', '.join(later)} (docs/supabase/002_catalogue_contract_v1.sql)" if later else ""))  # fmt: skip
     if row.get("thumbnail_path"):
         url = client.public_url(row["thumbnail_path"])
         code = httpx.get(url, timeout=30).status_code
@@ -225,6 +238,145 @@ def publish_cmd(ids: list[int], all_ready: bool, dry_run: bool, overwrite_manual
         supa.close()
         images.close()
     return 1 if failed else 0
+
+
+def get_cutout_model(source: str | None) -> int:
+    import hashlib
+    import shutil
+    from pathlib import Path
+
+    import httpx
+
+    from naqshkaar_dashboard import cutout
+    from naqshkaar_dashboard.config import get_settings
+
+    target = get_settings().cutout_model
+    if target.is_file():
+        print(f"Already there: {target}")
+        return 0
+    if source:
+        with open(source, "rb") as fh:
+            if hashlib.file_digest(fh, "sha256").hexdigest() != cutout.MODEL_SHA256:
+                print("That file is not the expected model (its checksum differs)", file=sys.stderr)
+                return 1
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(source), target)
+    else:
+        with httpx.Client(timeout=120) as client:
+            cutout.download_model(target, client)
+    print(f"Saved and checked: {target}")
+    return 0
+
+
+def select_cmd(file: str) -> int:
+    import re
+    from pathlib import Path
+
+    ids = [int(n) for n in re.findall(r"^\s*(\d+)", Path(file).read_text(encoding="utf-8"), re.M)]
+    if not ids:
+        print("No product ids in that file (one per line)", file=sys.stderr)
+        return 2
+    try:
+        with session_scope() as db:
+            count = flow.select_products(db, ids)
+    except jobs.JobError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print(f"Working on {count} product(s) now.")
+    return 0
+
+
+def run_cmd(ids: list[int], engine_code: str | None, queue: bool) -> int:
+    from naqshkaar_dashboard.config import get_settings
+    from naqshkaar_dashboard.cutout import BiRefNet
+    from naqshkaar_dashboard.deps import image_client
+    from naqshkaar_dashboard.services import pictures
+
+    s = get_settings()
+    with session_scope() as db:
+        ids = ids or flow.selected(db)
+    if not ids:
+        print("No products are selected. In the scraper run `catalogue targets --ids targets.txt`, then here\n"
+              "`naqshkaar-dashboard select targets.txt`. Or name product ids after `run`.")  # fmt: skip
+        return 2
+    clients = image_client()
+    try:
+        shop = pictures.PictureShop(next(clients), s.picture_gap_seconds)
+        done = flow.run(get_engine(), get_storage(), shop, BiRefNet(s.cutout_model), ids,
+                        engine_code=engine_code or s.default_engine, queue=queue, say=lambda line: print(line, flush=True))  # fmt: skip
+    finally:
+        clients.close()
+    print(f"Pictures fetched {done.pictures}, cut-outs made {done.cutouts}, jobs queued {done.queued}, built here "
+          f"{done.built}, models checked {done.checked}, sizes changed {done.stale}.")  # fmt: skip
+    for problem in done.problems or []:
+        print(f"  problem: {problem}")
+    print()
+    flow_cmd(False, False)
+    return 1 if done.problems else 0
+
+
+def flow_cmd(all_products: bool, as_json: bool) -> int:
+    with session_scope() as db:
+        report = flow.overview(db, all_products=all_products)
+    if as_json:
+        import json
+
+        print(json.dumps(report, indent=1, ensure_ascii=False))
+        return 0
+    print(" | ".join(f"{s['code'].replace('_', ' ')} {s['here']}" for s in report["stages"]))
+    for item in report["items"]:
+        print(f"#{item['product_id']:<5} {item['stage'].replace('_', ' '):<10} {item['title'][:46]:<47}"
+              f"{item['who']}: {item['action']}")  # fmt: skip
+        if item["blocker"]:
+            print(f"{'':18}{item['blocker']}")
+    return 0
+
+
+def calibration_cmd(queue: bool, engine_code: str | None) -> int:
+    from naqshkaar_dashboard.config import get_settings
+    from naqshkaar_dashboard.services import pictures
+
+    missing = 0
+    with session_scope() as db:
+        active = set(db.scalars(select(GenerationJob.product_id).where(GenerationJob.status.in_(ACTIVE_JOB_STATUSES))))
+        for kind, product_id, title in flow.calibration(db):
+            note = ""
+            if product_id is None:
+                missing += 1
+            elif queue and product_id in active:
+                note = "  (already in the queue)"
+            elif queue:
+                jobs.create_picture_job(db, get_storage(), picture=pictures.chosen(db, product_id),
+                                        engine_code=engine_code or get_settings().default_engine, priority=50,
+                                        note=f"Calibration: {kind}")  # fmt: skip
+                note = "  queued"
+            print(f"{kind:<22} {'#' + str(product_id) if product_id else '-':<7} {title}{note}")
+    return 1 if missing else 0
+
+
+def replace_list(output: str | None) -> int:
+    from pathlib import Path
+
+    from naqshkaar_dashboard.services import replace
+
+    supa = Supabase.from_settings()
+    if not supa.configured:
+        print("Supabase is not configured (SUPABASE_URL / SUPABASE_SERVICE_KEY)", file=sys.stderr)
+        return 2
+    try:
+        with session_scope() as db:
+            text_ = replace.render(replace.plan(db, get_storage(), supa))
+    except SupabaseError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    finally:
+        supa.close()
+    if output:
+        Path(output).write_text(text_, encoding="utf-8")
+        print(f"Saved to {output}")
+    else:
+        print(text_)
+    return 0
 
 
 def publish_refresh() -> int:
@@ -267,6 +419,22 @@ def main(argv: list[str] | None = None) -> None:
     )
     p.add_argument("--port", type=int, default=8100)
     sub.add_parser("check-models")
+    p = sub.add_parser("select")
+    p.add_argument("file")
+    p = sub.add_parser("run")
+    p.add_argument("ids", nargs="*", type=int, help="product ids (default: the selected products)")
+    p.add_argument("--engine")
+    p.add_argument("--no-queue", action="store_true", help="prepare pictures only")
+    p = sub.add_parser("flow")
+    p.add_argument("--all", action="store_true", dest="all_products")
+    p.add_argument("--json", action="store_true", dest="as_json")
+    p = sub.add_parser("calibration")
+    p.add_argument("--queue", action="store_true")
+    p.add_argument("--engine")
+    p = sub.add_parser("replace-list")
+    p.add_argument("--output")
+    p = sub.add_parser("get-cutout-model")
+    p.add_argument("--from", dest="source", help="a copy you already have")
     p = sub.add_parser("supabase-check")
     p.add_argument("--key", help="a key to test with (e.g. the publishable key, read-only)")
     p = sub.add_parser("publish")
@@ -285,6 +453,12 @@ def main(argv: list[str] | None = None) -> None:
         "db-check": lambda: db_check(),
         "serve": lambda: serve(args.host, args.port),
         "check-models": lambda: check_models(),
+        "select": lambda: select_cmd(args.file),
+        "run": lambda: run_cmd(args.ids, args.engine, not args.no_queue),
+        "flow": lambda: flow_cmd(args.all_products, args.as_json),
+        "calibration": lambda: calibration_cmd(args.queue, args.engine),
+        "replace-list": lambda: replace_list(args.output),
+        "get-cutout-model": lambda: get_cutout_model(args.source),
         "supabase-check": lambda: supabase_check(args.key),
         "publish": lambda: publish_cmd(args.ids, args.all_ready, args.dry_run, args.overwrite_manual),
         "publish-refresh": lambda: publish_refresh(),

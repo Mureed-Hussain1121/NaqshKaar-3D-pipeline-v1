@@ -17,14 +17,15 @@ from decimal import Decimal
 from typing import Any
 
 import numpy as np
+from PIL import Image
 from sqlalchemy import Engine, select, text, update
 from sqlalchemy.orm import Session
 
-from naqshkaar_dashboard import mesh, scraper
+from naqshkaar_dashboard import cutout, flat, mesh, quality, scraper, webmodel
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import session_scope
-from naqshkaar_dashboard.models import Asset, GenerationJob
-from naqshkaar_dashboard.services.jobs import JobError, get_product, now_utc
+from naqshkaar_dashboard.models import Asset, GenerationJob, ProductPicture
+from naqshkaar_dashboard.services.jobs import JobError, category_slug, get_product, now_utc, settle
 from naqshkaar_dashboard.storage import Storage
 
 CHECK_LABELS = {
@@ -39,6 +40,12 @@ CHECK_LABELS = {
     "extent_depth": "Depth matches",
     "extent_height": "Height matches",
     "file_reloads": "Fitted file opens again",
+    "metallic": "Only metal looks like metal",
+    "loose_pieces": "Nothing floats or was left over",
+    "floor_plate": "No floor built in",
+    "colour_match": "Colours match the photo",
+    "texture": "Texture is sharp",
+    "web_file": "Light file for the app",
     "triangle_budget": "Light enough for a browser",
     "file_size": "File size",
     "visual_review": "Checked by a person",
@@ -46,9 +53,19 @@ CHECK_LABELS = {
 REQUIRED = {
     "file_readable", "geometry_finite", "geometry_non_degenerate", "embedded_resources",
     "dimensions_available", "scale_distortion", "extent_width", "extent_depth", "extent_height",
-    "file_reloads",
+    "file_reloads", "loose_pieces", "colour_match", "web_file", "file_size",
 }  # fmt: skip
 REVIEWABLE = ("in_review",)
+REJECT_REASONS = {
+    "another_product": "It is not this product",
+    "extra_things": "Something extra was built in",
+    "parts_missing": "Parts are missing or broken",
+    "shape_wrong": "The shape is wrong",
+    "colour_wrong": "The colours are wrong",
+    "texture_poor": "The surface is blurred or smeared",
+    "size_wrong": "The listed size is wrong",
+    "other": "Something else",
+}
 
 
 class Checks:
@@ -83,12 +100,96 @@ def _load_scene(data: bytes):
     return scene, geometry
 
 
+def _matches(measured: float, expected: float) -> bool:
+    return abs(measured - expected) <= mesh.tolerance_m(expected) + 1e-9
+
+
+def _light_file(asset: Asset, storage: Storage, fitted: bytes, matrix: np.ndarray, remove_metal: bool,
+                target: tuple[float, float, float] | None) -> tuple[bytes, dict[str, Any], str]:  # fmt: skip
+    """The file for the app. A light file the worker sent is used when it really is the same model."""
+    if asset.worker_web_path and storage.exists(asset.worker_web_path):
+        try:
+            gltf, binary = mesh.read_glb(storage.path(asset.worker_web_path).read_bytes())
+            if remove_metal:
+                gltf = mesh.without_metal(gltf)
+            data, info = webmodel.build(mesh.write_glb(mesh.wrap_scene(gltf, matrix), binary))
+            size = np.subtract(info["max"], info["min"])
+            wanted = (target[0], target[2], target[1]) if target else None
+            if wanted is None or all(_matches(m, w) for m, w in zip(size, wanted, strict=True)):
+                return data, info, "worker"
+        except (ValueError, webmodel.WebModelError):
+            pass  # not usable: make one from the master instead
+    data, info = webmodel.build(fitted)
+    return data, info, "dashboard"
+
+
+def _check_looks(checks: Checks, db: Session, storage: Storage, asset: Asset, product: Any, scene: Any,
+                 surface: quality.Surface) -> None:  # fmt: skip
+    """Loose pieces, a built-in floor, colour and sharpness: measured here; a person has the last word."""
+    s = get_settings()
+    category = category_slug(db, product["category_id"])
+    several = category in cutout.SETS or len(product["components"] or []) > 1
+    loose = quality.loose_pieces(scene)
+    asset.metrics = {**asset.metrics, "loose": loose}
+    if several:
+        checks.add("loose_pieces", "pass", "A set: several separate pieces belong to it.", loose)
+    elif loose["share"] > s.loose_warn:
+        checks.add("loose_pieces", "fail" if loose["share"] > s.loose_fail else "warn",
+                   f"{loose['count']} piece(s) touch nothing ({loose['share']:.1%} of the surface): something from "
+                   "the photo's surroundings, or a part came loose.", loose)  # fmt: skip
+    else:
+        checks.add("loose_pieces", "pass", "Everything is connected.", loose)
+    if category not in flat.FLAT and quality.floor_plate(surface):
+        checks.add("floor_plate", "warn", "There seems to be a floor or rug built in under the product.")
+
+    picture = db.get(ProductPicture, asset.picture_id) if asset.picture_id else None
+    if picture is not None and picture.cutout_path and storage.exists(picture.cutout_path):
+        with Image.open(storage.path(picture.cutout_path)) as photo:
+            difference = quality.colour_difference(surface, photo)
+            photo_black = quality.photo_blackness(photo)
+        black = quality.blackness(surface)
+        asset.metrics = {**asset.metrics, "colour_difference": round(difference, 1), "black": round(black, 2)}
+        if black - photo_black > s.black_fail:
+            checks.add("colour_match", "fail",
+                       f"{black:.0%} of the model is painted black, but only {photo_black:.0%} of the product in "
+                       "the photo is dark.", difference)  # fmt: skip
+        elif difference > s.colour_fail:
+            checks.add("colour_match", "fail", f"Its colours are far from the photo's (distance {difference:.0f}).", difference)
+        elif difference > s.colour_warn:
+            checks.add("colour_match", "warn", f"Compare the colours with the photo (distance {difference:.0f}).", difference)
+        else:
+            checks.add("colour_match", "pass", f"Distance {difference:.0f}.", difference)
+    asset.metrics = {**asset.metrics, "sharpness": round(surface.sharpness, 2), "texture_px": surface.texture_px}
+    if surface.texture_px == 0:
+        checks.add("texture", "warn", "The model has no texture.")
+    elif surface.texture_px < 1024:
+        checks.add("texture", "warn", f"The texture is small ({surface.texture_px} px): it will look soft up close.")
+    elif surface.sharpness < s.sharpness_warn:
+        checks.add("texture", "warn", f"The texture has almost no detail ({surface.sharpness:.2f}): blurred, or a plain surface?")
+    else:
+        checks.add("texture", "pass", f"{surface.texture_px} px, detail {surface.sharpness:.1f}")
+
+
+def _score(asset: Asset) -> float:
+    """One number to put the better candidate first. It decides nothing else."""
+    m = asset.metrics
+    score = 100.0
+    if asset.distortion:
+        score -= min(40.0, (asset.distortion - 1.0) * 250)
+    score -= min(30.0, m.get("colour_difference") or 0.0)
+    score -= min(20.0, 200 * (m.get("loose") or {}).get("share", 0.0))
+    score -= 5.0 if (m.get("texture_px") or 0) < 1024 else 0.0
+    return round(max(0.0, score), 1)
+
+
 def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
-    """Check one model and write the fitted file. Uses the product's CURRENT size."""
+    """Check one model, write the fitted file and the light file for the app. Uses the product's CURRENT size."""
     settings = get_settings()
     product = get_product(db, asset.product_id)
     checks = Checks()
     asset.check_error = None
+    asset.metrics = {}
+    asset.stretch_confirmed_by = None
 
     def finish(status: str, error: str | None = None) -> None:
         checks.add("visual_review", "pending", "Waiting for a person: approve or reject.")
@@ -96,10 +197,12 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
         asset.status = status
         asset.check_error = error
         asset.checked_at = now_utc()
+        asset.metrics = {**asset.metrics, "score": _score(asset) if status == "in_review" else 0.0}
         if asset.job_id:
             job = db.get(GenerationJob, asset.job_id)
-            if job is not None and job.status == "uploaded":
-                job.status = "succeeded"
+            if job is not None:
+                db.flush()
+                settle(db, job)
 
     if product is None:
         checks.add("dimensions_available", "fail", "The product no longer exists.")
@@ -111,6 +214,9 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
     data = storage.path(asset.glb_path).read_bytes()
     try:
         gltf, binary = mesh.read_glb(data)
+        if mesh.is_packed(gltf):
+            data = webmodel.decode(data)
+            gltf, binary = mesh.read_glb(data)
         scene, geometry = _load_scene(data)
     except Exception as exc:  # noqa: BLE001 - any reader error is the file's problem
         checks.add("file_readable", "fail", f"Could not read the GLB: {exc}")
@@ -137,8 +243,7 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
         "; ".join(external) if external else "Everything is inside the file.",
     )
 
-    triangles = sum(len(getattr(g, "faces", [])) for g in geometry)
-    asset.triangles = triangles
+    asset.triangles = sum(len(getattr(g, "faces", [])) for g in geometry)
     target = _target_m(product)
     if target is None:
         checks.add("dimensions_available", "fail", "Set the product's width, depth and height first.")
@@ -153,23 +258,40 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
                        "published until real dimensions are set.")  # fmt: skip
         else:
             checks.add("dimension_source", "pass", product["dimension_source"] or "")
-        auto = mesh.auto_quarter_turn(float(extent[0]), float(extent[2]), width, depth)
+        auto = mesh.best_quarter_turn(lo, hi, width=width, depth=depth, height=height)
         plan = mesh.plan_fit(lo, hi, width=width, depth=depth, height=height,
                              yaw_deg=(auto + asset.yaw_deg) % 360)  # fmt: skip
         matrix = plan.matrix
         asset.auto_yaw_deg = auto
         asset.scale_factors = plan.factors
         asset.distortion = plan.distortion
-        if plan.distortion > settings.distortion_fail:
+        asset.metrics = {**asset.metrics, "correction": plan.correction}
+        # rounded, so exactly 1.08 is not refused for its fifteenth decimal
+        stretch = round(plan.distortion, 6)
+        if stretch > settings.distortion_fail:
             checks.add("scale_distortion", "fail",
-                       f"Fitting it to the product stretches one side ×{plan.distortion:.2f} more than another: "
-                       "the shape does not match. Try turning it 90°, another picture, or another engine.",
+                       f"Fitting it to the product stretches one side ×{stretch:.2f} more than another: "
+                       "the shape does not match. Another candidate or picture is needed, or the listed size is wrong.",
                        plan.factors)  # fmt: skip
-        elif plan.distortion > settings.distortion_warn:
+        elif stretch > settings.distortion_warn:
             checks.add("scale_distortion", "warn",
-                       f"Proportions stretched ×{plan.distortion:.2f} to fit; look carefully.", plan.factors)
+                       f"Proportions stretched ×{stretch:.2f} to fit: compare both shapes side by side.", plan.factors)
         else:
-            checks.add("scale_distortion", "pass", f"×{plan.distortion:.2f}", plan.factors)
+            checks.add("scale_distortion", "pass", f"×{stretch:.2f}", plan.factors)
+
+    surface = quality.sample(scene)
+    category = category_slug(db, product["category_id"])
+    metal = quality.metal_share(surface)
+    asset.metrics = {**asset.metrics, "metal_share": round(metal, 3)}
+    remove_metal = metal > settings.metal_share_fix and not quality.is_metal_product(product["material"], category)
+    if remove_metal:
+        gltf = mesh.without_metal(gltf)
+        asset.metrics = {**asset.metrics, "metal_removed": True}
+        checks.add("metallic", "warn",
+                   f"{metal:.0%} was marked as metal; this product is not metal, so that was taken away. "
+                   "Look at any real metal legs or handles.", metal)  # fmt: skip
+    else:
+        checks.add("metallic", "pass", f"{metal:.0%} metal", metal)
 
     fitted = mesh.write_glb(mesh.wrap_scene(gltf, matrix), binary)
     try:
@@ -187,19 +309,40 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
         for axis in ("width", "depth", "height"):
             measured, want = asset.fitted_extents_m[axis], expected[axis]
             tol = mesh.tolerance_m(want)
-            ok = abs(measured - want) <= tol + 1e-9
-            checks.add(f"extent_{axis}", "pass" if ok else "fail",
+            checks.add(f"extent_{axis}", "pass" if _matches(measured, want) else "fail",
                        f"{measured:.4f} m, product {want:.4f} m (±{tol * 1000:.1f} mm)",
                        {"measured": measured, "expected": want})  # fmt: skip
 
-    checks.add("triangle_budget", "warn" if triangles > settings.triangle_warn else "pass",
-               f"{triangles:,} triangles" + (" (heavy for a browser)" if triangles > settings.triangle_warn else ""))
-    mb = len(fitted) / 1024**2
-    checks.add("file_size", "warn" if mb > settings.model_warn_mb else "pass", f"{mb:.1f} MB")
+    _check_looks(checks, db, storage, asset, product, reloaded, quality.sample(reloaded))
 
     rel = f"assets/{asset.id}.fit.glb"
     storage.write(rel, fitted)
     asset.fit_path = rel
+
+    asset.web_path = asset.web_size_bytes = asset.web_triangles = None
+    try:
+        light, info, made_by = _light_file(asset, storage, fitted, matrix, remove_metal, target)
+    except webmodel.WebModelError as exc:
+        checks.add("web_file", "fail", f"The light file for the app could not be made. {exc}")
+        return finish("needs_correction", str(exc))
+    size = np.subtract(info["max"], info["min"])
+    if target is not None and not all(
+        _matches(m, w) for m, w in zip(size, (target[0], target[2], target[1]), strict=True)
+    ):
+        checks.add("web_file", "fail", "The light file lost the product's size: " + " × ".join(f"{v:.3f}" for v in size))
+        return finish("needs_correction", "light file has another size")
+    asset.web_path = f"assets/{asset.id}.web.glb"
+    storage.write(asset.web_path, light)
+    asset.web_size_bytes, asset.web_triangles = len(light), int(info["triangles"])
+    asset.metrics = {**asset.metrics, "web_made_by": made_by}
+    checks.add("web_file", "pass", "Made, and it opens at the right size.")
+
+    heavy = asset.web_triangles > settings.web_triangles_max
+    checks.add("triangle_budget", "warn" if heavy else "pass",
+               f"{asset.web_triangles:,} triangles for the app ({asset.triangles:,} as generated)")  # fmt: skip
+    mb = len(light) / 1024**2
+    checks.add("file_size", "fail" if mb > settings.web_fail_mb else "warn" if mb > settings.web_warn_mb else "pass",
+               f"{mb:.1f} MB for the app ({len(fitted) / 1024**2:.1f} MB as generated)")  # fmt: skip
     finish("needs_correction" if checks.failed() else "in_review")
 
 
@@ -277,18 +420,29 @@ def _set_model_status(db: Session, product_id: int) -> None:
     db.execute(update(scraper.products).where(scraper.products.c.id == product_id).values(**values))
 
 
-def review(db: Session, asset: Asset, decision: str, note: str | None, reviewer: str) -> None:
+def needs_stretch_look(asset: Asset) -> bool:
+    return any(c["code"] == "scale_distortion" and c["outcome"] == "warn" for c in asset.checks or [])
+
+
+def review(db: Session, asset: Asset, decision: str, note: str | None, reviewer: str, *,
+           reason: str | None = None, stretch_ok: bool = False) -> None:  # fmt: skip
     if decision == "approve":
         if asset.status not in REVIEWABLE:
             raise JobError(f"Only a checked model waiting for review can be approved; this one is {asset.status}", 409)
         if _dims_changed(db, asset):
             asset.status = "stale"
             raise JobError("The product's size changed after this model was checked. Check it again first.", 409)
-        asset.status = "approved"
+        if needs_stretch_look(asset):
+            if not stretch_ok:
+                raise JobError("This model was stretched to fit. Compare both shapes and confirm that first.", 409)
+            asset.stretch_confirmed_by = reviewer
+        asset.status, asset.reject_reason = "approved", None
     elif decision == "reject":
         if asset.status not in ("in_review", "needs_correction", "approved", "stale"):
             raise JobError(f"This model is {asset.status}; it cannot be rejected now", 409)
-        asset.status = "rejected"
+        if reason is not None and reason not in REJECT_REASONS:
+            raise JobError(f"Unknown reason '{reason}'")
+        asset.status, asset.reject_reason = "rejected", reason
     else:
         raise JobError("decision must be 'approve' or 'reject'", 422)
     asset.review_note = (note or "").strip() or None
@@ -306,6 +460,23 @@ def turn(asset: Asset, degrees: int) -> None:
         raise JobError("This model is being checked; wait a moment", 409)
     asset.yaw_deg = (asset.yaw_deg + degrees) % 360
     asset.status = "received"
+
+
+def mark_stale(db: Session) -> int:
+    """Models made for a size the product no longer has. A changed price or stock does not touch them."""
+    result = db.execute(
+        text(
+            "UPDATE studio.assets a SET status = 'stale', updated_at = now() FROM public.products p "
+            "WHERE p.id = a.product_id AND a.status IN ('in_review', 'approved', 'needs_correction') AND ("
+            "a.target_width_cm IS DISTINCT FROM p.width_cm OR a.target_depth_cm IS DISTINCT FROM p.depth_cm "
+            "OR a.target_height_cm IS DISTINCT FROM p.height_cm) RETURNING a.product_id"
+        )
+    )
+    changed = set(result.scalars())
+    db.expire_all()
+    for product_id in changed:
+        _set_model_status(db, product_id)
+    return len(changed)
 
 
 def check_again(asset: Asset) -> None:

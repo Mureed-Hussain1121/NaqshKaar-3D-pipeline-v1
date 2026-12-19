@@ -151,7 +151,7 @@ def test_unmapped_products_can_be_listed_on_their_own(client, A, make_product, d
     with db.begin() as conn:
         conn.execute(text("UPDATE public.products SET category_id = NULL WHERE id = :i"), {"i": lost["id"]})
     assert ids(client.get("/api/products?category=unmapped", headers=A)) == [lost["id"]]
-    assert [c["slug"] for c in client.get("/api/categories", headers=A).json()] == ["sofas"]
+    assert [c["slug"] for c in client.get("/api/categories", headers=A).json()] == ["sofa"]
 
 
 def test_the_detail_has_everything_the_dialog_shows(client, A, W, make_product):
@@ -164,7 +164,7 @@ def test_the_detail_has_everything_the_dialog_shows(client, A, W, make_product):
     assert detail["dimensions"] == {"width_cm": 119.4, "depth_cm": 71.1, "height_cm": 71.1,
                                     "source": "scraped_spec", "confidence": "high"}  # fmt: skip
     assert [i["is_primary"] for i in detail["images"]] == [True, False]
-    assert detail["category"] == {"slug": "sofas", "name": "Sofas"} and detail["store"]["name"] == "Habitt"
+    assert detail["category"] == {"slug": "sofa", "name": "Sofas"} and detail["store"]["name"] == "Habitt"
     assert len(detail["jobs"]) == 1 and detail["jobs"][0]["status"] == "uploaded"
     [asset] = detail["assets"]
     assert asset["file_url"] == f"/api/assets/{asset['id']}/file" and asset["size_bytes"] > 0

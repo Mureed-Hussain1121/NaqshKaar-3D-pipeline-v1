@@ -51,6 +51,6 @@ def test_a_revoked_key_is_shown_as_revoked(env, db, capsys):
 def test_db_check_reports_everything_needed_to_start(env, db, capsys):
     code, out = run(capsys, "db-check")
     assert code == 0
-    for words in ("connected", "Studio migration: 0003", "Scraper tables: OK",
+    for words in ("connected", "Studio migration: 0004", "Scraper tables: OK",
                   "Engines: trellis2, trellis, mock", "Workers online: 0"):  # fmt: skip
         assert words in out, out

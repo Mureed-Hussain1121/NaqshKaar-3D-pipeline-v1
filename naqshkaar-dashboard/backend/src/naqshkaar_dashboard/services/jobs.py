@@ -14,20 +14,24 @@ from __future__ import annotations
 import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlalchemy import RowMapping, select, text
+from PIL import Image
+from sqlalchemy import RowMapping, func, select, text
 from sqlalchemy.orm import Session
 
 from naqshkaar_dashboard import images, scraper
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import (
     ACTIVE_JOB_STATUSES,
+    MAX_CANDIDATES,
     Asset,
     GenerationEngine,
     GenerationJob,
     JobInput,
+    ProductPicture,
     Worker,
 )
 from naqshkaar_dashboard.storage import Storage
@@ -166,6 +170,57 @@ def create_job(
     return job
 
 
+def create_picture_job(
+    db: Session,
+    storage: Storage,
+    *,
+    picture: ProductPicture,
+    engine_code: str,
+    candidates: int | None = None,
+    params: dict[str, Any] | None = None,
+    priority: int = 0,
+    note: str = "",
+) -> GenerationJob:
+    """A protocol 2 job: the worker gets the cut-out of one picture and may send several candidates."""
+    product = get_product(db, picture.product_id)
+    if product is None:
+        raise JobError(f"No product with id {picture.product_id}", 404)
+    if not product["is_active"]:
+        raise JobError("This product is no longer listed by the store (inactive)", 409)
+    engine = db.get(GenerationEngine, engine_code)
+    if engine is None or not engine.is_enabled:
+        raise JobError(f"Engine '{engine_code}' is not available")
+    if not picture.cutout_path or not storage.exists(picture.cutout_path):
+        raise JobError("The picture has no cut-out yet", 409)
+    count = get_settings().candidates if candidates is None else candidates
+    if not 1 <= count <= MAX_CANDIDATES:
+        raise JobError(f"Between 1 and {MAX_CANDIDATES} candidates")
+    with Image.open(storage.path(picture.cutout_path)) as img:
+        width, height = img.size
+    job = GenerationJob(
+        product_id=picture.product_id, engine_code=engine.code, status="queued", priority=priority,
+        protocol=2, candidates=count, picture_id=picture.id,
+        params={**(engine.default_params or {}), **(params or {})},
+        attempts=0, max_attempts=get_settings().job_max_attempts, progress=0.0, runtime_meta={}, log="",
+    )  # fmt: skip
+    _snapshot_dimensions(job, product)
+    job.inputs = [
+        JobInput(
+            position=0, product_image_id=None, source_url=picture.source_url, stored_path=picture.cutout_path,
+            sha256=Path(picture.cutout_path).stem, width_px=width, height_px=height, view_angle="unknown",
+            role="cutout",
+        )
+    ]  # fmt: skip
+    _append_log(
+        job,
+        f"[dashboard] queued for '{product['title']}' with {engine.code}: the cut-out of picture "
+        f"{picture.position + 1}, {count} candidate(s){'. ' + note if note else ''}",
+    )
+    db.add(job)
+    db.flush()
+    return job
+
+
 def cancel_job(job: GenerationJob) -> None:
     if job.status not in ACTIVE_JOB_STATUSES:
         raise JobError(f"The job is already {job.status}", 409)
@@ -188,6 +243,9 @@ def retry_job(db: Session, job: GenerationJob) -> GenerationJob:
         status="queued",
         priority=job.priority,
         params=dict(job.params or {}),
+        protocol=job.protocol,
+        candidates=job.candidates,
+        picture_id=job.picture_id,
         attempts=0,
         max_attempts=get_settings().job_max_attempts,
         progress=0.0,
@@ -274,7 +332,7 @@ def claim_next_job(db: Session, worker_id: str, engines: list[str]) -> Generatio
     return job
 
 
-def _category_slug(db: Session, category_id: int | None) -> str | None:
+def category_slug(db: Session, category_id: int | None) -> str | None:
     if category_id is None:
         return None
     return db.scalar(
@@ -283,7 +341,8 @@ def _category_slug(db: Session, category_id: int | None) -> str | None:
 
 
 def job_payload(db: Session, job: GenerationJob) -> dict[str, Any]:
-    """What a worker receives. The shape is the v1 studio's, which the generator package expects."""
+    """What a worker receives. Protocol 2 only ADDS to the v1 studio's shape, so a v1 worker can take any job: it
+    sends one model through /result and never looks at the new fields. A protocol 1 job looks exactly as before."""
     product = get_product(db, job.product_id) or {}
     dims = {
         axis: (float(value) / 100 if value is not None else None)
@@ -293,7 +352,7 @@ def job_payload(db: Session, job: GenerationJob) -> dict[str, Any]:
             ("height", job.target_height_cm),
         )
     }
-    return {
+    payload: dict[str, Any] = {
         "job_id": str(job.id),
         "engine": job.engine_code,
         "params": job.params or {},
@@ -312,11 +371,26 @@ def job_payload(db: Session, job: GenerationJob) -> dict[str, Any]:
         "product": {
             "product_id": job.product_id,
             "name": product.get("title"),
-            "category": _category_slug(db, product.get("category_id")),
+            "category": category_slug(db, product.get("category_id")),
             "placement_type": product.get("placement_type"),
         },
         "target_dimensions_m": dims if any(v is not None for v in dims.values()) else None,
     }
+    if job.protocol >= 2:
+        settings = get_settings()
+        payload.update(
+            protocol=job.protocol,
+            candidates=job.candidates,
+            candidates_done=sorted(a.candidate for a in job.assets),  # kept from an attempt that broke off
+            limits={
+                "max_stretch": settings.distortion_fail,
+                "web_triangles": settings.web_triangles,
+                "web_texture_px": settings.web_texture_px,
+                "web_max_mb": settings.web_fail_mb,
+            },
+        )
+        payload["product"].update(material=product.get("material"), color=product.get("color"))
+    return payload
 
 
 def get_worker_job(db: Session, job_id: uuid.UUID, worker_id: str) -> GenerationJob:
@@ -345,9 +419,54 @@ def record_progress(job: GenerationJob, progress: float | None, log: str | None)
 def accept_result(
     db: Session, storage: Storage, job: GenerationJob, data: bytes, meta: dict[str, Any]
 ) -> Asset:
-    """Store the worker's GLB as a new asset. The caller has already checked it is a GLB."""
+    """Protocol 1: one model, and the job is done. The caller has already checked it is a GLB."""
+    asset = accept_candidate(db, storage, job, 0, data, meta)
+    complete_job(db, job, meta)
+    return asset
+
+
+def complete_job(db: Session, job: GenerationJob, meta: dict[str, Any] | None = None) -> None:
+    """The worker has sent all it made. At least one candidate must have arrived."""
     if job.status not in WORKING:
         raise JobError(f"The job is {job.status}; no result was expected", 409)
+    db.flush()
+    db.refresh(job, ["assets"])
+    if not job.assets:
+        raise JobError("No candidate was sent for this job", 409)
+    job.status = "uploaded"
+    job.progress = 100.0
+    job.heartbeat_at = job.finished_at = now_utc()
+    job.runtime_meta = {**(job.runtime_meta or {}), **(meta or {})}
+    db.flush()
+    settle(db, job)
+
+
+def settle(db: Session, job: GenerationJob) -> None:
+    """An uploaded job has succeeded once every candidate is checked."""
+    waiting = db.scalar(
+        select(func.count())
+        .select_from(Asset)
+        .where(Asset.job_id == job.id, Asset.status.in_(("received", "checking")))
+    )
+    if job.status == "uploaded" and not waiting:
+        job.status = "succeeded"
+
+
+def accept_candidate(
+    db: Session, storage: Storage, job: GenerationJob, candidate: int, data: bytes, meta: dict[str, Any],
+    *, web: bytes | None = None, scores: dict[str, Any] | None = None,
+) -> Asset:  # fmt: skip
+    """Store one candidate. Sending the same one again (the answer got lost) changes nothing."""
+    if job.status not in WORKING:
+        raise JobError(f"The job is {job.status}; no result was expected", 409)
+    if not 0 <= candidate < job.candidates:
+        raise JobError(f"This job asked for {job.candidates} candidate(s): number {candidate} is not one of them")
+    sha256 = hashlib.sha256(data).hexdigest()
+    known = db.scalar(select(Asset).where(Asset.job_id == job.id, Asset.candidate == candidate))
+    if known is not None:
+        if known.sha256 != sha256:
+            raise JobError(f"Candidate {candidate} was already sent, with another file", 409)
+        return known
     asset_id = uuid.uuid4()
     rel = f"assets/{asset_id}.glb"
     storage.write(rel, data)
@@ -355,22 +474,28 @@ def accept_result(
         id=asset_id,
         product_id=job.product_id,
         job_id=job.id,
+        candidate=candidate,
+        picture_id=job.picture_id,
+        worker_scores=scores or {},
+        metrics={},
         engine_code=job.engine_code,
         status="received",
         glb_path=rel,
         size_bytes=len(data),
-        sha256=hashlib.sha256(data).hexdigest(),
+        sha256=sha256,
         target_width_cm=job.target_width_cm,
         target_depth_cm=job.target_depth_cm,
         target_height_cm=job.target_height_cm,
         runtime_meta=meta or {},
     )
+    if web is not None:
+        asset.worker_web_path = f"assets/{asset_id}.worker-web.glb"
+        storage.write(asset.worker_web_path, web)
     db.add(asset)
-    now = now_utc()
-    job.status = "uploaded"
-    job.progress = 100.0
-    job.heartbeat_at = job.finished_at = now
-    job.runtime_meta = meta or {}
+    if job.status == "claimed":
+        job.status, job.started_at = "running", now_utc()
+    job.heartbeat_at = now_utc()
+    job.progress = max(job.progress or 0.0, 100.0 * (candidate + 1) / job.candidates - 1)
     _append_log(job, f"[dashboard] received {len(data):,}-byte GLB as asset {asset_id}")
     db.flush()
     return asset

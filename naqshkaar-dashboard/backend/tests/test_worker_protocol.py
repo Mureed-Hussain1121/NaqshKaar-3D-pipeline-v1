@@ -32,7 +32,7 @@ def test_the_claimed_job_has_exactly_the_shape_the_worker_reads(client, A, W, ma
     assert payload["product"] == {
         "product_id": product["id"],
         "name": "Billy 2 Seater Sofa",
-        "category": "sofas",
+        "category": "sofa",
         "placement_type": "floor",
     }
     assert [(i["position"], i["role"]) for i in payload["inputs"]] == [

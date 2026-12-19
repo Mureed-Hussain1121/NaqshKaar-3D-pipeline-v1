@@ -52,6 +52,9 @@ products = Table(
     Column("id", BigInteger, primary_key=True),
     Column("store_id", Integer),
     Column("source_product_id", Text),
+    Column("line_id", Text),  # groups the colours and sizes of one product (scraper migration 0005)
+    Column("variant_label", Text),
+    Column("components", JSONB),  # the parts of a set
     Column("title", Text),
     Column("description", Text),
     Column("brand", Text),
@@ -90,6 +93,8 @@ product_images = Table(
     Column("source_url", Text),
     Column("position", Integer),
     Column("is_primary", Boolean),
+    Column("width_px", Integer),  # as the store states it; may be empty
+    Column("height_px", Integer),
 )
 
 CONTRACT_TABLES = (stores, categories, products, product_images)

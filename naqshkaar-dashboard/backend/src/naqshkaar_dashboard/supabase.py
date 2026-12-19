@@ -90,6 +90,17 @@ class Supabase:
             raise SupabaseError(f"update the product row: row {row_id} no longer exists in Supabase")
         return rows[0]
 
+    def all_rows(self) -> list[dict]:
+        rows: list[dict] = []
+        while True:
+            page = self._request(
+                "GET", f"/rest/v1/{self.table}", "read the products",
+                params={"select": "*", "order": "id", "limit": "500", "offset": str(len(rows))},
+            ).json()  # fmt: skip
+            rows += page
+            if len(page) < 500:
+                return rows
+
     def sample_row(self) -> dict | None:
         rows = self._request("GET", f"/rest/v1/{self.table}", "read a row", params={"select": "*", "limit": "1"}).json()
         return rows[0] if rows else None

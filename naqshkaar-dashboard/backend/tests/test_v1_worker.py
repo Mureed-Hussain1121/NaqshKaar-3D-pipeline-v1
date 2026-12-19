@@ -7,12 +7,8 @@ from fastapi.testclient import TestClient
 from helpers import queue
 
 pytest.importorskip("trimesh", reason="the v1 generator's mock engine needs trimesh")
-generator = pytest.importorskip(
-    "naqshkaar_generator", reason="install ../../naqshkaar-catalogue-studio/generator"
-)
-
-from naqshkaar_generator.config import WorkerConfig  # noqa: E402
-from naqshkaar_generator.worker import Worker  # noqa: E402
+from generator_v1.config import WorkerConfig  # noqa: E402
+from generator_v1.worker import Worker  # noqa: E402
 
 
 def test_the_unmodified_v1_worker_completes_a_job_end_to_end(

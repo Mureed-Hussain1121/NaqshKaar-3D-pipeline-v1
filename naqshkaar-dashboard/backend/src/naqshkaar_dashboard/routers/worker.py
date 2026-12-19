@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from fastapi.responses import FileResponse
@@ -30,6 +31,12 @@ class WorkerHello(BaseModel):
     gpu_name: str | None = None
     gpu_vram_gb: float | None = None
     version: str | None = None
+    protocol: int = 1  # 2: understands candidates
+
+
+class WorkerComplete(BaseModel):
+    worker_id: str
+    meta: dict[str, Any] = {}
 
 
 class WorkerProgress(BaseModel):
@@ -56,11 +63,12 @@ def _held_job(db: Session, job_id: uuid.UUID, worker_id: str) -> GenerationJob:
 def hello(body: WorkerHello, db: Session = Depends(get_db), key: ApiKey = Depends(worker_key)):
     worker = jobs.register_worker(db, body.model_dump(), key.id)
     db.commit()
-    return {
+    answer = {
         "worker_id": worker.id,
         "poll_seconds": 5,
         "job_stale_minutes": get_settings().job_stale_minutes,
     }
+    return {**answer, "protocol": 2} if body.protocol >= 2 else answer
 
 
 @router.post("/claim")
@@ -89,17 +97,8 @@ def progress(
     return {"status": state, "cancel": state not in jobs.WORKING}
 
 
-@router.post("/jobs/{job_id}/result")
-def result(
-    job_id: uuid.UUID,
-    worker_id: str = Form(...),
-    meta: str = Form(default="{}"),
-    file: UploadFile = File(..., description="GLB, +Y up, any scale"),
-    db: Session = Depends(get_db),
-    storage: Storage = Depends(storage_dep),
-    _: ApiKey = Depends(worker_key),
-):
-    job = _held_job(db, job_id, worker_id)
+def _glb(db: Session, job: GenerationJob, file: UploadFile) -> bytes:
+    """The uploaded bytes, if they are a GLB of an allowed size. Anything else counts as a failed attempt."""
     limit = get_settings().max_mesh_upload_mb * 1024 * 1024
     data = file.file.read(limit + 1)
     if len(data) > limit:
@@ -113,14 +112,73 @@ def result(
         jobs.fail_job(job, f"worker uploaded an invalid GLB: {exc}", retryable=True)
         db.commit()
         raise HTTPException(422, str(exc)) from exc
+    return data
+
+
+def _object(raw: str) -> dict[str, Any]:
     try:
-        meta_obj = json.loads(meta) if meta else {}
-        if not isinstance(meta_obj, dict):
-            meta_obj = {"value": meta_obj}
+        value = json.loads(raw) if raw else {}
     except json.JSONDecodeError:
-        meta_obj = {"raw": meta[:2000]}
+        return {"raw": raw[:2000]}
+    return value if isinstance(value, dict) else {"value": value}
+
+
+@router.post("/jobs/{job_id}/candidates/{number}")
+def candidate(
+    job_id: uuid.UUID,
+    number: int,
+    worker_id: str = Form(...),
+    meta: str = Form(default="{}"),
+    scores: str = Form(default="{}", description="the worker's own scores, a JSON object"),
+    file: UploadFile = File(..., description="the master GLB, +Y up, any scale"),
+    web: UploadFile | None = File(default=None, description="a light GLB of the same model, same scale"),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(storage_dep),
+    _: ApiKey = Depends(worker_key),
+):
+    """Protocol 2: one candidate. Send them one by one, then /complete."""
+    job = _held_job(db, job_id, worker_id)
+    master = _glb(db, job, file)
+    light = _glb(db, job, web) if web is not None else None
     try:
-        asset = jobs.accept_result(db, storage, job, data, meta_obj)
+        asset = jobs.accept_candidate(
+            db, storage, job, number, master, _object(meta), web=light, scores=_object(scores)
+        )
+    except jobs.JobError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    jobs.touch_worker(db, worker_id)
+    db.commit()
+    return {"asset_id": str(asset.id), "candidate": asset.candidate, "status": job.status}
+
+
+@router.post("/jobs/{job_id}/complete")
+def complete(
+    job_id: uuid.UUID, body: WorkerComplete, db: Session = Depends(get_db), _: ApiKey = Depends(worker_key)
+):
+    job = _held_job(db, job_id, body.worker_id)
+    try:
+        jobs.complete_job(db, job, body.meta)
+    except jobs.JobError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    db.commit()
+    return {"status": job.status, "candidates": len(job.assets)}
+
+
+@router.post("/jobs/{job_id}/result")
+def result(
+    job_id: uuid.UUID,
+    worker_id: str = Form(...),
+    meta: str = Form(default="{}"),
+    file: UploadFile = File(..., description="GLB, +Y up, any scale"),
+    db: Session = Depends(get_db),
+    storage: Storage = Depends(storage_dep),
+    _: ApiKey = Depends(worker_key),
+):
+    """Protocol 1: the one model of this job."""
+    job = _held_job(db, job_id, worker_id)
+    data = _glb(db, job, file)
+    try:
+        asset = jobs.accept_result(db, storage, job, data, _object(meta))
     except jobs.JobError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
     db.commit()

@@ -26,8 +26,13 @@ WITH latest_job AS (
     SELECT DISTINCT ON (product_id) product_id, status
     FROM studio.generation_jobs ORDER BY product_id, created_at DESC
 ), latest_asset AS (
-    SELECT DISTINCT ON (product_id) product_id, id, status
-    FROM studio.assets ORDER BY product_id, created_at DESC
+    -- of the latest try; when it brought several candidates, the one a person should look at first
+    SELECT DISTINCT ON (a.product_id) a.product_id, a.id, a.status
+    FROM studio.assets a LEFT JOIN studio.generation_jobs j ON j.id = a.job_id
+    ORDER BY a.product_id, coalesce(j.created_at, a.created_at) DESC,
+             array_position(ARRAY['approved', 'in_review', 'received', 'checking', 'needs_correction', 'stale',
+                                  'rejected'], a.status),
+             (a.metrics->>'score')::float DESC NULLS LAST, a.candidate
 ), approved AS (
     SELECT DISTINCT ON (product_id) product_id, id
     FROM studio.assets WHERE status = 'approved'

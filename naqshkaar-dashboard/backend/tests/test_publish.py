@@ -81,14 +81,14 @@ def test_a_size_change_after_the_check_makes_the_model_stale(client, A, W, make_
     product = make_product()
     asset_id = checked_model(client, A, W, product)
     with db.begin() as conn:
-        conn.execute(text("UPDATE public.products SET width_cm = 150 WHERE id = :i"), {"i": product["id"]})
+        conn.execute(text("UPDATE public.products SET width_cm = 125 WHERE id = :i"), {"i": product["id"]})
     response = client.post(f"/api/assets/{asset_id}/review", headers=A, json={"decision": "approve"})
     assert response.status_code == 409 and "Check it again" in response.json()["detail"]
     assert client.get(f"/api/assets/{asset_id}", headers=A).json()["status"] == "stale"
     client.post(f"/api/assets/{asset_id}/check-again", headers=A)
     assets.check_pending(get_engine(), get_storage())
     again = client.get(f"/api/assets/{asset_id}", headers=A).json()
-    assert again["status"] == "in_review" and again["fitted_extents_m"]["width"] == pytest.approx(1.5)
+    assert again["status"] == "in_review" and again["fitted_extents_m"]["width"] == pytest.approx(1.25)
 
 
 def test_turning_a_model_checks_it_again_with_the_new_orientation(client, A, W, make_product):
@@ -112,8 +112,8 @@ def test_publishing_uploads_both_files_and_writes_exactly_naqshkaars_columns(cli
     result = publish(client, A, product["id"])
     assert result["status"] == "published", result
     version = asset_id.replace("-", "")[:8]
-    assert result["model_path"] == f"models/sofas/p1-{version}.glb"
-    assert result["thumbnail_path"] == f"thumbnails/sofas/p1-{version}.webp"
+    assert result["model_path"] == f"models/sofa/p1-{version}.glb"
+    assert result["thumbnail_path"] == f"thumbnails/sofa/p1-{version}.webp"
     glb, glb_type = supa.files[result["model_path"]]
     webp, webp_type = supa.files[result["thumbnail_path"]]
     assert glb[:4] == b"glTF" and glb_type == "model/gltf-binary"
@@ -121,9 +121,9 @@ def test_publishing_uploads_both_files_and_writes_exactly_naqshkaars_columns(cli
     [row] = supa.rows
     assert set(row) - {"id", "created_at", "updated_at"} == NAQSHKAAR_COLUMNS  # nothing Naqshkaar does not expect
     assert row["updated_at"]  # set by us, not left to a database default
-    assert (row["name"], row["category"], row["retailer"], row["brand"]) == ("Billy 2 Seater Sofa", "sofas", "Habitt", None)
-    assert (row["width"], row["depth"], row["height"], row["dimension_unit"]) == (119.4, 71.1, 71.1, "cm")
-    assert (row["model_format"], row["is_active"], row["currency"], row["price"]) == ("glb", True, "PKR", 1000.0)
+    assert (row["name"], row["category"], row["retailer"], row["brand"]) == ("Billy 2 Seater Sofa", "sofa", "Habitt", None)
+    assert (row["width"], row["depth"], row["height"], row["dimension_unit"]) == ("119.4", "71.1", "71.1", "cm")
+    assert (row["model_format"], row["is_active"], row["currency"], row["price"]) == ("glb", True, "PKR", "1000.00")
     status, url, refresh = model_columns(db, product["id"])
     assert url == f"https://sb.test/storage/v1/object/public/naqshkaar-products/{result['model_path']}"
     [item] = client.get("/api/products", headers=A).json()["items"]
@@ -202,7 +202,7 @@ def test_refresh_brings_price_and_stock_up_to_date_without_uploading(client, A, 
         conn.execute(text("UPDATE public.products SET price = 899, is_active = false WHERE id = :i"),
                      {"i": product["id"]})  # fmt: skip
     assert client.post("/api/publish/refresh", headers=A).json() == {"updated": 1, "failed": 0}
-    assert (supa.rows[0]["price"], supa.rows[0]["is_active"]) == (899.0, False)
+    assert (supa.rows[0]["price"], supa.rows[0]["is_active"]) == ("899.00", False)
     assert supa.files == files_before and len(supa.rows) == 1  # nothing uploaded, nothing deleted
 
 

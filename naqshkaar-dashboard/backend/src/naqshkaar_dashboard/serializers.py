@@ -6,7 +6,13 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from naqshkaar_dashboard.models import Asset, GenerationEngine, GenerationJob, Worker
+from naqshkaar_dashboard.models import (
+    Asset,
+    GenerationEngine,
+    GenerationJob,
+    ProductPicture,
+    Worker,
+)
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -39,6 +45,9 @@ def job(
             "source": j.dimension_source,
         },
         "asset_id": str(j.asset.id) if j.asset else None,
+        "protocol": j.protocol,
+        "candidates": j.candidates,
+        "asset_ids": [str(a.id) for a in j.assets],
         "inputs": [
             {
                 "position": i.position,
@@ -104,6 +113,17 @@ def asset(a: Asset) -> dict[str, Any]:
         },
         "runtime_meta": a.runtime_meta,
         "file_url": f"/api/assets/{a.id}/file",  # the fitted file once checked, else the original
+        "web_file_url": f"/api/assets/{a.id}/web-file" if a.web_path else None,  # what the app loads
+        "web_size_bytes": a.web_size_bytes,
+        "web_triangles": a.web_triangles,
+        "candidate": a.candidate,
+        "picture_id": a.picture_id,
+        "worker_scores": a.worker_scores or {},
+        "metrics": a.metrics or {},
+        "needs_stretch_look": any(
+            c["code"] == "scale_distortion" and c["outcome"] == "warn" for c in a.checks or []
+        ),
+        "reject_reason": a.reject_reason,
         "fitted": bool(a.fit_path),
         "checks": a.checks or [],
         "fitted_extents_m": a.fitted_extents_m,
@@ -118,4 +138,31 @@ def asset(a: Asset) -> dict[str, Any]:
         "reviewed_by": a.reviewed_by,
         "reviewed_at": _iso(a.reviewed_at),
         "created_at": _iso(a.created_at),
+    }
+
+
+def picture(p: ProductPicture) -> dict[str, Any]:
+    from naqshkaar_dashboard.services import pictures
+
+    version = (p.cutout_path or "").rsplit("/", 1)[-1][:12]  # a new cut-out gets a new address
+    return {
+        "id": p.id,
+        "product_id": p.product_id,
+        "source_url": p.source_url,
+        "listed": p.listed,
+        "width_px": p.width_px,
+        "height_px": p.height_px,
+        "score": p.score,
+        "scores": p.scores or {},
+        "original_url": f"/api/pictures/{p.id}/original" if p.stored_path else None,
+        "cutout_url": f"/api/pictures/{p.id}/cutout?v={version}" if p.cutout_path else None,
+        "mask_url": f"/api/pictures/{p.id}/mask?v={version}" if p.mask_path else None,
+        "corners": (p.cutout_meta or {}).get("corners"),
+        "made_by": (p.cutout_meta or {}).get("made_by"),
+        "edited_by": (p.cutout_meta or {}).get("edited_by"),
+        "chosen": p.chosen,
+        "chosen_by": p.chosen_by,
+        "accepted_by": p.accepted_by,
+        "problems": pictures.problems(p),
+        "error": p.error,
     }
