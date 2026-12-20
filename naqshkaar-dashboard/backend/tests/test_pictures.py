@@ -67,6 +67,20 @@ def test_a_drawing_with_measurements_is_worth_nothing():
     assert cutout.judge(photo())["drawing"] == 0.0
 
 
+def with_sizes() -> Image.Image:
+    img = photo()
+    draw = ImageDraw.Draw(img)
+    draw.line((300, 250, 900, 250), fill=(60, 60, 60), width=3)
+    draw.line((960, 300, 960, 800), fill=(60, 60, 60), width=3)
+    return img
+
+
+def test_arrows_with_sizes_around_the_product_are_seen():
+    assert cutout.judge(with_sizes())["measured"] == 1.0
+    assert cutout.judge(photo())["measured"] == 0.0
+    assert cutout.judge(photo(extra=[(950, 300, 1150, 800)]))["measured"] == 0.0  # a second thing is not a line
+
+
 # ---------------------------------------------------------------- masks
 
 
@@ -182,6 +196,9 @@ def shop(env):
         name = request.url.path.rsplit("/", 1)[-1]
         if name.startswith("gone"):
             return httpx.Response(404)
+        if name.startswith("sizes"):
+            with_sizes().save(buffer, "PNG")
+            return httpx.Response(200, content=buffer.getvalue())
         (photo() if name.startswith("plain") else photo(size=(500, 400), box=(50, 50, 450, 350))).save(buffer, "PNG")
         return httpx.Response(200, content=buffer.getvalue())
 
@@ -213,6 +230,22 @@ def test_the_best_picture_is_preselected_and_nothing_is_done_twice(db, shop, mak
     calls = len(shop.calls)
     assert prepare(db, shop, product, remover) == chosen
     assert remover.calls == 2 and len(shop.calls) == calls + 1  # only the missing one is asked for again
+
+
+def test_a_picture_with_sizes_drawn_on_it_is_taken_last_and_waits_for_a_person(db, shop, make_product):
+    both = prepare(db, shop, make_product(pictures=("sizes.jpg", "plain.jpg")))
+    only = prepare(db, shop, make_product(pictures=("sizes.jpg",)))
+    with Session(db) as s:
+        assert s.get(ProductPicture, both).source_url.endswith("plain.jpg")
+        assert "Sizes seem to be drawn on the picture." in pictures.problems(s.get(ProductPicture, only))
+
+
+def test_a_picture_judged_before_drawn_sizes_were_looked_for_is_looked_at_again(db, shop, make_product):
+    picture = prepare(db, shop, make_product(pictures=("sizes.jpg",)))
+    with Session(db) as s:
+        row = s.get(ProductPicture, picture)
+        row.scores = {k: v for k, v in row.scores.items() if k != "measured"}
+        assert not pictures.fetch(s, get_storage(), shop, row) and row.scores["measured"] == 1.0
 
 
 def test_a_picture_shared_by_several_products_is_cut_out_once(db, shop, make_product):

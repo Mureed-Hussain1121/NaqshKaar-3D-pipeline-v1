@@ -133,6 +133,20 @@ def three_quarter_hint(mask: np.ndarray) -> float:
     return _ramp(lift, 0.02, 0.15)
 
 
+def has_measurements(thing: np.ndarray) -> bool:
+    """Arrows with sizes drawn around the product: long strokes of a pen's width that do not belong to it."""
+    labels, n = ndimage.label(thing, np.ones((3, 3)))
+    if n < 2:
+        return False
+    product = np.bincount(labels.ravel())[1:].argmax() + 1
+    solid = ndimage.binary_erosion(thing, iterations=3)
+    for i, (rows, columns) in enumerate(ndimage.find_objects(labels), 1):
+        length = max((rows.stop - rows.start) / thing.shape[0], (columns.stop - columns.start) / thing.shape[1])
+        if i != product and length >= 0.2 and not (solid[rows, columns] & (labels[rows, columns] == i)).any():
+            return True
+    return False
+
+
 WEIGHTS = {"resolution": 0.2, "plain": 0.25, "single": 0.2, "whole": 0.2, "size": 0.1, "angle": 0.05}
 
 
@@ -148,6 +162,7 @@ def judge(img: Image.Image, mask: Image.Image | None = None, *, is_set: bool = F
         "plain": _ramp(plain, 0.5, 0.97),
         # unknown until there is a cut-out: neither good nor bad
         "single": 0.5, "whole": 0.5, "size": 0.5, "angle": 0.5, "drawing": 0.0,
+        "measured": float(plain >= 0.85 and has_measurements(guess)),
     }  # fmt: skip
     if thing is not None:
         if not thing.any():

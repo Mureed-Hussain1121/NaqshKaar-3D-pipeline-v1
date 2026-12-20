@@ -100,15 +100,20 @@ def too_small(p: ProductPicture) -> bool:
     return bool(p.width_px and p.height_px) and min(p.width_px, p.height_px) < get_settings().picture_min_px
 
 
+def _measured(p: ProductPicture) -> bool:
+    return bool((p.scores or {}).get("measured"))
+
+
 def worth(p: ProductPicture, asked: list[Question]) -> tuple:
-    """What kind of picture it is, the best kind first: a real photo of this product only, large, in a studio. Pictures
-    the store removed come last."""
+    """What kind of picture it is, the best kind first: a real photo of this product only, large, in a studio, without
+    sizes drawn on it. Pictures the store removed come last."""
     codes = {q.code for q in asked}
-    return not p.listed, bool(p.error), "ai" in codes, "shared" in codes, too_small(p), "scene" in codes
+    return not p.listed, bool(p.error), "ai" in codes, "shared" in codes, too_small(p), "scene" in codes, _measured(p)
 
 
 def best_first(p: ProductPicture, asked: list[Question]) -> tuple:
-    return *worth(p, asked), -(p.score or 0.0), p.position, p.id
+    """Scores this close say nothing; then the store's own order does: it shows the front before the back."""
+    return *worth(p, asked), -round((p.score or 0.0) / 6), p.position, p.id
 
 
 def in_order(rows: list[ProductPicture], asked: dict[int, list[Question]]) -> list[ProductPicture]:
@@ -173,6 +178,9 @@ def fetch(db: Session, storage: Storage, shop: PictureShop, picture: ProductPict
     """Download and judge one picture. False when it was already there. An error is kept on the picture only when it
     is the picture's own; TryLater and StoreRefused say nothing about it."""
     if picture.stored_path and storage.exists(picture.stored_path):
+        if "measured" not in (picture.scores or {}):  # judged before drawn sizes were looked for
+            found = cutout.judge(original(storage, picture))["measured"]
+            picture.scores = {**(picture.scores or {}), "measured": found}
         return False
     twin = db.scalar(
         select(ProductPicture).where(ProductPicture.source_url == picture.source_url, ProductPicture.id != picture.id,
@@ -391,6 +399,8 @@ def problems(picture: ProductPicture | None, asked: Sequence[Question] = ()) -> 
     found = waiting + [NOTE_TEXT[n["code"]] for n in picture.cutout_meta.get("notes", []) if n.get("look")]
     if (picture.scores or {}).get("drawing"):
         found.append("It looks like a drawing, not a photo.")
+    if _measured(picture):
+        found.append("Sizes seem to be drawn on the picture.")
     if min(picture.width_px or 0, picture.height_px or 0) < get_settings().picture_min_px:  # measured by now
         found.append(f"The picture is small ({picture.width_px} x {picture.height_px} px).")
     return found
