@@ -59,10 +59,10 @@ class Settings(BaseSettings):
 
     # Pictures and cut-outs (services/pictures.py)
     picture_gap_seconds: float = 5.0  # between two downloads from the same store
-    picture_min_px: int = 800
+    picture_min_px: int = 1000  # the shortest side; never lowered to reach a number
     cutout_model: Path = BACKEND_ROOT / "data" / "models" / "birefnet-lite.onnx"
     cutouts_per_product: int = 2  # about 35 s each on a laptop
-    pictures_per_product: int = 6  # looked at per product
+    pictures_per_product: int = 20  # looked at per product: all of them, in practice
     candidates: int = 2  # models made per job; the best one is shown first
     pictures_to_try: int = 3  # when no candidate fits, before a person is asked
     picture_min_score: float = 35.0  # a worse picture is not tried by itself

@@ -17,7 +17,7 @@ from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import get_db, get_engine
 from naqshkaar_dashboard.deps import require_admin, storage_dep
 from naqshkaar_dashboard.models import MAX_CANDIDATES, ApiKey, Asset, ProductPicture
-from naqshkaar_dashboard.services import assets, catalogue, flow, jobs, pictures
+from naqshkaar_dashboard.services import assets, catalogue, flow, jobs, pictures, questions
 from naqshkaar_dashboard.storage import Storage
 
 router = APIRouter(prefix="/api", tags=["flow"], dependencies=[Depends(require_admin)])
@@ -33,6 +33,10 @@ class Regenerate(BaseModel):
     candidates: int | None = Field(default=None, ge=1, le=MAX_CANDIDATES)
     params: dict[str, Any] = {}
     priority: int = Field(default=10, ge=-100, le=100)  # before the rest: someone is waiting for it
+
+
+class Accept(BaseModel):
+    set_answer: str | None = None  # for a set: main_part | whole_set (services/questions.py)
 
 
 class Selection(BaseModel):
@@ -76,11 +80,18 @@ def go_on(db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)
 # ------------------------------------------------------------------------------ pictures
 
 
+def _shown(db: Session, picture: ProductPicture) -> dict[str, Any]:
+    db.flush()
+    return serializers.picture(picture, questions.of(db, [picture])[picture.id])
+
+
 @router.get("/products/{product_id}/pictures")
 def product_pictures(product_id: int, db: Session = Depends(get_db)):
     if jobs.get_product(db, product_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such product")
-    return [serializers.picture(p) for p in pictures.all_of(db, product_id)]
+    rows = pictures.all_of(db, product_id)
+    asked = questions.of(db, rows)
+    return [serializers.picture(p, asked[p.id]) for p in rows]
 
 
 @router.get("/pictures/{picture_id}/{which}")
@@ -109,19 +120,21 @@ def choose(picture_id: int, db: Session = Depends(get_db), key: ApiKey = Depends
     except jobs.JobError as exc:
         raise _refuse(exc) from exc
     db.commit()
-    return serializers.picture(picture)
+    return _shown(db, picture)
 
 
 @router.post("/pictures/{picture_id}/accept")
-def accept(picture_id: int, db: Session = Depends(get_db), key: ApiKey = Depends(require_admin)):
-    """A person looked at the cut-out and it is good."""
+def accept(
+    picture_id: int, body: Accept | None = None, db: Session = Depends(get_db), key: ApiKey = Depends(require_admin)
+):
+    """A person looked at the picture and its cut-out: they are good, and the open questions are answered with yes."""
     picture = _picture(db, picture_id)
     try:
-        pictures.accept(picture, key.name)
+        pictures.accept(db, picture, key.name, set_answer=body.set_answer if body else None)
     except jobs.JobError as exc:
         raise _refuse(exc) from exc
     db.commit()
-    return serializers.picture(picture)
+    return _shown(db, picture)
 
 
 @router.put("/pictures/{picture_id}/mask")
@@ -142,7 +155,7 @@ def save_mask(
     except jobs.JobError as exc:
         raise _refuse(exc) from exc
     db.commit()
-    return serializers.picture(picture)
+    return _shown(db, picture)
 
 
 @router.put("/pictures/{picture_id}/corners")
@@ -158,7 +171,7 @@ def set_corners(
     picture.cutout_meta = {**(picture.cutout_meta or {}), "corners": [list(c) for c in corners]}
     picture.accepted_by = key.name
     db.commit()
-    return serializers.picture(picture)
+    return _shown(db, picture)
 
 
 # ------------------------------------------------------------------------------ models
@@ -239,8 +252,8 @@ def _review_item(db: Session, f: flow.Facts) -> dict[str, Any]:
         "product": {k: product[k] for k in ("id", "title", "store", "category", "price", "currency", "dimensions",
                                             "color", "material", "product_url", "review_reasons")},
         "is_flat": f.category in flat.FLAT,
-        "is_set": f.category in cutout.SETS or len(f.product["components"] or []) > 1,
-        "pictures": [serializers.picture(p) for p in f.pictures],
+        "is_set": f.category in cutout.SETS or questions.count_pieces(f.product) > 1,
+        "pictures": [serializers.picture(p, f.questions[p.id]) for p in f.pictures],
         "candidates": [serializers.asset(a) for a in sorted(latest, key=flow.candidate_order)],
     }  # fmt: skip
 

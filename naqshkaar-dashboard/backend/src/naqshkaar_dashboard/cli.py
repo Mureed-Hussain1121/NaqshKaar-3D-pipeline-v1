@@ -7,6 +7,8 @@ db-check                      database, migration, scraper contract, queue, work
 serve [--host H] [--port P]   run the API and the web UI
 check-models                  check models waiting now (the server does this by itself)
 select FILE                   work on the products in this list (ids from `catalogue targets --ids`)
+choose FILE [--report F]      the final list from the scraper's candidates (`catalogue targets --candidates`), by their pictures
+contact-sheet FILE [IDS]      a PDF with each product's picture, cut-out, name and size, to look at before GPU time
 run [--no-queue]              do every step that needs no person: pictures, cut-outs, checks, jobs; safe to repeat
 flow [--all] [--json]         where every product is, what stops it and who does what next
 calibration [--queue]         eight varied products to test the GPU worker with
@@ -290,6 +292,61 @@ def select_cmd(file: str) -> int:
     return 0
 
 
+def choose_cmd(file: str, report: str | None, fetch: bool) -> int:
+    import json
+    from pathlib import Path
+
+    from naqshkaar_dashboard.config import get_settings
+    from naqshkaar_dashboard.cutout import BiRefNet, CutoutModelMissing
+    from naqshkaar_dashboard.deps import image_client
+    from naqshkaar_dashboard.services import choose, pictures
+
+    s = get_settings()
+    say = lambda line: print(line, flush=True)  # noqa: E731
+    problems: list[str] = []
+    try:
+        offer = choose.read_offer(json.loads(Path(file).read_text(encoding="utf-8")))
+        if fetch:
+            clients = image_client()
+            try:
+                shop = pictures.PictureShop(next(clients), s.picture_gap_seconds)
+                problems = choose.prepare(get_engine(), get_storage(), shop, [i for g in offer for i in g["ids"]], say)
+            finally:
+                clients.close()
+        ids, text_ = choose.choose(get_engine(), get_storage(), BiRefNet(s.cutout_model), offer, say)
+        if not ids:
+            print("No candidate has a picture that can be used.", file=sys.stderr)
+            return 1
+        with session_scope() as db:
+            flow.select_products(db, ids)
+    except (ValueError, CutoutModelMissing, RuntimeError, jobs.JobError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print(text_)
+    if report:
+        Path(report).write_text(text_, encoding="utf-8")
+        print(f"Saved to {report}")
+    print(f"Working on {len(ids)} product(s) now. Nothing is queued.")
+    for problem in problems:
+        print(f"  problem: {problem}")
+    return 1 if problems else 0
+
+
+def contact_sheet(file: str, ids: list[int]) -> int:
+    from pathlib import Path
+
+    from naqshkaar_dashboard.services import sheet
+
+    try:
+        with session_scope() as db:
+            count = sheet.write(db, get_storage(), ids or flow.selected(db), Path(file))
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print(f"{count} page(s): {Path(file).resolve()}")
+    return 0
+
+
 def run_cmd(ids: list[int], engine_code: str | None, queue: bool) -> int:
     from naqshkaar_dashboard.config import get_settings
     from naqshkaar_dashboard.cutout import BiRefNet
@@ -431,6 +488,13 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("check-models")
     p = sub.add_parser("select")
     p.add_argument("file")
+    p = sub.add_parser("choose")
+    p.add_argument("file", help="written by `catalogue targets --candidates`")
+    p.add_argument("--report", help="also save the list, what is held and why (Markdown)")
+    p.add_argument("--no-fetch", action="store_true", help="use only the pictures that are here already")
+    p = sub.add_parser("contact-sheet")
+    p.add_argument("file", help="the PDF to write")
+    p.add_argument("ids", nargs="*", type=int, help="product ids (default: the selected products)")
     p = sub.add_parser("run")
     p.add_argument("ids", nargs="*", type=int, help="product ids (default: the selected products)")
     p.add_argument("--engine")
@@ -465,6 +529,8 @@ def main(argv: list[str] | None = None) -> None:
         "serve": lambda: serve(args.host, args.port),
         "check-models": lambda: check_models(),
         "select": lambda: select_cmd(args.file),
+        "choose": lambda: choose_cmd(args.file, args.report, not args.no_fetch),
+        "contact-sheet": lambda: contact_sheet(args.file, args.ids),
         "run": lambda: run_cmd(args.ids, args.engine, not args.no_queue),
         "flow": lambda: flow_cmd(args.all_products, args.as_json),
         "calibration": lambda: calibration_cmd(args.queue, args.engine),

@@ -230,6 +230,8 @@ class ProductPicture(Base):
     chosen: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     chosen_by: Mapped[str | None] = mapped_column(Text)  # None: preselected by the dashboard
     accepted_by: Mapped[str | None] = mapped_column(Text)  # a person accepted this cut-out
+    ai_mark: Mapped[str | None] = mapped_column(Text)  # named | probable: an AI made it (services/questions.py)
+    confirmed: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))  # a person's answers
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = mapped_column(

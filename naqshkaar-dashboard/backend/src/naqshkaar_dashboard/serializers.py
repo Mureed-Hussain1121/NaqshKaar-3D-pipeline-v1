@@ -143,7 +143,8 @@ def asset(a: Asset) -> dict[str, Any]:
     }
 
 
-def picture(p: ProductPicture) -> dict[str, Any]:
+def picture(p: ProductPicture, asked: list) -> dict[str, Any]:
+    """`asked`: the questions about it (services/questions.py)."""
     from naqshkaar_dashboard.services import pictures
 
     version = (p.cutout_path or "").rsplit("/", 1)[-1][:12]  # a new cut-out gets a new address
@@ -165,6 +166,8 @@ def picture(p: ProductPicture) -> dict[str, Any]:
         "chosen": p.chosen,
         "chosen_by": p.chosen_by,
         "accepted_by": p.accepted_by,
-        "problems": pictures.problems(p),
+        "ai_mark": p.ai_mark,
+        "asks_about_set": any(q.code == "set" and not q.answered for q in asked),
+        "problems": pictures.problems(p, asked),
         "error": p.error,
     }

@@ -2,6 +2,9 @@
 
     store's picture list --sync--> rows --fetch--> scores --cut out--> mask + cut-out --preselect--> chosen
 
+A real studio photo comes first; a picture an AI made comes last, is only marked, and is never used until a person
+accepts it (services/questions.py).
+
 Everything here can be run again at any time. A picture is downloaded once, a cut-out is made once, and a choice or a
 mask made by a person is never replaced by the dashboard.
 """
@@ -11,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import io
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
@@ -23,7 +26,9 @@ from sqlalchemy.orm import Session
 from naqshkaar_dashboard import cutout, images, scraper
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import ProductPicture
+from naqshkaar_dashboard.services import questions
 from naqshkaar_dashboard.services.jobs import JobError, category_slug, get_product
+from naqshkaar_dashboard.services.questions import Question
 from naqshkaar_dashboard.storage import Storage
 
 NOTE_TEXT = {
@@ -90,14 +95,38 @@ class PictureShop:
                 self._next[host] = max(self._next.get(host, 0.0), self._clock() + self.gap)
 
 
-def best_first(p: ProductPicture) -> tuple:
-    """Pictures the store removed come last."""
-    return not p.listed, -(p.score or 0.0), p.position, p.id
+def too_small(p: ProductPicture) -> bool:
+    """Below the bar; a size nobody has measured yet is not."""
+    return bool(p.width_px and p.height_px) and min(p.width_px, p.height_px) < get_settings().picture_min_px
+
+
+def worth(p: ProductPicture, asked: list[Question]) -> tuple:
+    """What kind of picture it is, the best kind first: a real photo of this product only, large, in a studio. Pictures
+    the store removed come last."""
+    codes = {q.code for q in asked}
+    return not p.listed, bool(p.error), "ai" in codes, "shared" in codes, too_small(p), "scene" in codes
+
+
+def best_first(p: ProductPicture, asked: list[Question]) -> tuple:
+    return *worth(p, asked), -(p.score or 0.0), p.position, p.id
+
+
+def in_order(rows: list[ProductPicture], asked: dict[int, list[Question]]) -> list[ProductPicture]:
+    return sorted(rows, key=lambda p: best_first(p, asked.get(p.id, [])))
 
 
 def all_of(db: Session, product_id: int) -> list[ProductPicture]:
-    rows = db.scalars(select(ProductPicture).where(ProductPicture.product_id == product_id)).all()
-    return sorted(rows, key=best_first)
+    rows = list(db.scalars(select(ProductPicture).where(ProductPicture.product_id == product_id)))
+    return in_order(rows, questions.of(db, rows))
+
+
+def to_fetch(rows: list[ProductPicture]) -> list[ProductPicture]:
+    """The pictures that can be used, by what is known before downloading: real and large ones. Only when there are
+    none, the next best: a person has to look at something."""
+    listed = [p for p in rows if p.listed]
+    real = [p for p in listed if not p.ai_mark]
+    large = [p for p in real if not too_small(p)]
+    return (large or real or listed)[: get_settings().pictures_per_product]
 
 
 def chosen(db: Session, product_id: int) -> ProductPicture | None:
@@ -110,19 +139,23 @@ def sync(db: Session, product_id: int) -> list[ProductPicture]:
     """One row per picture on the product's page. A picture that left the page is kept, marked as not listed."""
     rows = {p.source_url: p for p in all_of(db, product_id)}
     listed = db.execute(
-        select(scraper.product_images.c.source_url, scraper.product_images.c.position)
+        select(scraper.product_images)
         .where(scraper.product_images.c.product_id == product_id)
         .order_by(scraper.product_images.c.position)
     ).all()
-    for url, position in listed:
+    for row in listed:
+        url = row.source_url
         picture = rows.get(url)
         if picture is None:
             picture = rows[url] = ProductPicture(
-                product_id=product_id, source_url=url, scores={}, cutout_meta={}, chosen=False
+                product_id=product_id, source_url=url, scores={}, cutout_meta={}, chosen=False, confirmed={}
             )
             db.add(picture)
-        picture.position, picture.listed = position, True
-    on_page = {url for url, _ in listed}
+        picture.position, picture.listed = row.position, True
+        picture.ai_mark = "named" if (picture.scores or {}).get("file_says_ai") else row.ai_mark
+        if not picture.stored_path:
+            picture.width_px, picture.height_px = row.width_px, row.height_px  # as the store states it
+    on_page = {row.source_url for row in listed}
     for url, picture in rows.items():
         if url not in on_page:
             picture.listed = False
@@ -130,8 +163,10 @@ def sync(db: Session, product_id: int) -> list[ProductPicture]:
     return all_of(db, product_id)
 
 
-def _is_set(product) -> bool:
-    return len(product["components"] or []) > 1
+def _keeps_all(product, picture: ProductPicture) -> bool:
+    """Do all pieces in the picture belong to the product? Not when a person said it shows the main piece only."""
+    answer = ((picture.confirmed or {}).get("set") or {}).get("answer")
+    return questions.count_pieces(product) > 1 and answer != "main_part"
 
 
 def fetch(db: Session, storage: Storage, shop: PictureShop, picture: ProductPicture) -> bool:
@@ -139,6 +174,14 @@ def fetch(db: Session, storage: Storage, shop: PictureShop, picture: ProductPict
     is the picture's own; TryLater and StoreRefused say nothing about it."""
     if picture.stored_path and storage.exists(picture.stored_path):
         return False
+    twin = db.scalar(
+        select(ProductPicture).where(ProductPicture.source_url == picture.source_url, ProductPicture.id != picture.id,
+                                     ProductPicture.stored_path.is_not(None)).limit(1)
+    )  # fmt: skip
+    if twin is not None and storage.exists(twin.stored_path):  # another colour's page shows it too: do not ask twice
+        data = storage.path(twin.stored_path).read_bytes()
+        _judged_file(storage, picture, data, cutout.open_picture(data))
+        return True
     try:
         data = shop.get(picture.source_url)
         img = cutout.open_picture(data)
@@ -154,6 +197,11 @@ def fetch(db: Session, storage: Storage, shop: PictureShop, picture: ProductPict
         if getattr(exc, "status", None) == 403:
             shop.forbidden.setdefault(urlsplit(picture.source_url).netloc, []).append(picture.id)
         return True
+    _judged_file(storage, picture, data, img)
+    return True
+
+
+def _judged_file(storage: Storage, picture: ProductPicture, data: bytes, img: Image.Image) -> None:
     digest = hashlib.sha256(data).hexdigest()
     picture.sha256, picture.stored_path = digest, f"pictures/{digest}"
     if not storage.exists(picture.stored_path):
@@ -162,7 +210,9 @@ def fetch(db: Session, storage: Storage, shop: PictureShop, picture: ProductPict
     picture.error = None
     picture.scores = cutout.judge(img)
     picture.score = picture.scores["total"]
-    return True
+    if cutout.says_ai(data):
+        picture.scores = {**picture.scores, "file_says_ai": 1.0}
+        picture.ai_mark = "named"
 
 
 def original(storage: Storage, picture: ProductPicture) -> Image.Image:
@@ -182,7 +232,8 @@ def _store_cutout(db: Session, storage: Storage, picture: ProductPicture, img: I
     storage.write(picture.mask_path, mask_png)
     storage.write(picture.cutout_path, rgba)
     picture.cutout_meta = {**meta, "made_at": datetime.now(UTC).isoformat()}
-    picture.scores = cutout.judge(img, mask, is_set=_is_set(product))
+    said = {k: v for k, v in (picture.scores or {}).items() if k == "file_says_ai"}
+    picture.scores = cutout.judge(img, mask, is_set=_keeps_all(product, picture)) | said
     picture.score = picture.scores["total"]
 
 
@@ -224,7 +275,7 @@ def _finish(db: Session, storage: Storage, picture: ProductPicture, img: Image.I
     product = get_product(db, picture.product_id)
     if mask.size != img.size:  # a picture turned upright by its EXIF data
         mask = mask.resize(img.size)
-    mask, notes = cutout.clean_mask(mask, category_slug(db, product["category_id"]), is_set=_is_set(product))
+    mask, notes = cutout.clean_mask(mask, category_slug(db, product["category_id"]), is_set=_keeps_all(product, picture))
     try:
         _store_cutout(db, storage, picture, img, mask, {"made_by": made_by, "licence": licence, "notes": notes})
     except cutout.PictureError as exc:
@@ -232,17 +283,27 @@ def _finish(db: Session, storage: Storage, picture: ProductPicture, img: Image.I
 
 
 def preselect(db: Session, product_id: int) -> ProductPicture | None:
-    """Choose the best picture, unless a person has chosen one that still exists."""
-    rows = all_of(db, product_id)
+    """Choose the best picture, unless a person has chosen one that still exists. A picture an AI made is chosen only
+    when the product has no other, and then it waits for a person."""
+    rows = list(db.scalars(select(ProductPicture).where(ProductPicture.product_id == product_id)))
+    asked = questions.of(db, rows)
+    rows = in_order(rows, asked)
     now = next((p for p in rows if p.chosen), None)
     if now is not None and now.chosen_by:
         return now
     usable = [p for p in rows if p.listed and p.stored_path and not p.error]
-    ready = [p for p in usable if p.cutout_path]
-    best = (ready or usable or [None])[0]
+    kind = worth(usable[0], asked[usable[0].id]) if usable else None
+    same = [p for p in usable if worth(p, asked[p.id]) == kind]  # only as good a kind: a cut-out alone is no reason
+    # one whose cut-out is good, else one nobody has cut out yet: a cut-off sofa is no reason to stop looking
+    best = next((p for p in same if p.cutout_path and not _bad_cutout(p)), None)
+    best = best or next((p for p in same if not p.cutout_path), usable[0] if usable else None)
     if best is not None and best is not now:
         set_chosen(db, best, None)
     return best
+
+
+def _bad_cutout(picture: ProductPicture) -> bool:
+    return not picture.accepted_by and any(n.get("look") for n in (picture.cutout_meta or {}).get("notes", []))
 
 
 def set_chosen(db: Session, picture: ProductPicture, by: str | None) -> None:
@@ -261,10 +322,36 @@ def choose(db: Session, picture: ProductPicture, by: str) -> None:
     set_chosen(db, picture, by)
 
 
-def accept(picture: ProductPicture, by: str) -> None:
+def accept(db: Session, picture: ProductPicture, by: str, *, set_answer: str | None = None) -> None:
+    """A person looked at the picture and its cut-out: they are right, and so is the answer to every open question."""
     if not picture.cutout_path:
         raise JobError("There is no cut-out yet", 409)
+    asked = questions.of(db, [picture])[picture.id]
+    answers = {q.code: {"by": by} for q in questions.open_ones(asked)}
+    if "set" in answers or (set_answer and any(q.code == "set" for q in asked)):
+        if set_answer not in questions.SET_ANSWERS:
+            raise JobError("It is a set: say whether the picture shows only the main piece, or the size covers the whole set", 409)
+        product = get_product(db, picture.product_id)
+        size = [str(product[k]) for k in ("width_cm", "depth_cm", "height_cm")]
+        answers["set"] = {"by": by, "answer": set_answer, "size": size}
+    if "shared" in answers:
+        taken = _shown_already(db, picture)
+        if taken:
+            raise JobError(f"A person said already that this picture shows “{taken}”", 409)
+    picture.confirmed = {**(picture.confirmed or {}), **answers}
     picture.accepted_by = by
+
+
+def _shown_already(db: Session, picture: ProductPicture) -> str | None:
+    """The other colour or size of the same line this very file was confirmed for."""
+    mine = get_product(db, picture.product_id)
+    for other in db.scalars(select(ProductPicture).where(ProductPicture.sha256 == picture.sha256)):
+        if other.product_id == picture.product_id or not (other.confirmed or {}).get("shared"):
+            continue
+        product = get_product(db, other.product_id)
+        if mine["line_id"] and product["line_id"] == mine["line_id"]:
+            return product["title"]
+    return None
 
 
 def save_mask(db: Session, storage: Storage, picture: ProductPicture, data: bytes, by: str) -> None:
@@ -289,19 +376,21 @@ def save_mask(db: Session, storage: Storage, picture: ProductPicture, data: byte
     picture.accepted_by = by
 
 
-def problems(picture: ProductPicture | None) -> list[str]:
-    """Why a person should look at this picture before a model is made from it (empty: go ahead)."""
+def problems(picture: ProductPicture | None, asked: Sequence[Question] = ()) -> list[str]:
+    """Why a person should look at this picture before a model is made from it (empty: go ahead). `asked`: the questions
+    about it. A corrected outline answers none of them."""
     if picture is None:
         return ["No picture can be used."]
     if picture.error:
         return [picture.error]
     if not picture.cutout_path:
         return ["No cut-out yet."]
+    waiting = [q.text for q in questions.open_ones(asked)]
     if picture.accepted_by:
-        return []
-    found = [NOTE_TEXT[n["code"]] for n in picture.cutout_meta.get("notes", []) if n.get("look")]
+        return waiting
+    found = waiting + [NOTE_TEXT[n["code"]] for n in picture.cutout_meta.get("notes", []) if n.get("look")]
     if (picture.scores or {}).get("drawing"):
         found.append("It looks like a drawing, not a photo.")
-    if min(picture.width_px or 0, picture.height_px or 0) < get_settings().picture_min_px:
+    if min(picture.width_px or 0, picture.height_px or 0) < get_settings().picture_min_px:  # measured by now
         found.append(f"The picture is small ({picture.width_px} x {picture.height_px} px).")
     return found

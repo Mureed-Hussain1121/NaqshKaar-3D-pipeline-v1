@@ -34,6 +34,7 @@ from naqshkaar_dashboard.models import (
     ProductPicture,
     Worker,
 )
+from naqshkaar_dashboard.services import questions
 from naqshkaar_dashboard.storage import Storage
 
 MAX_LOG_CHARS = 60_000
@@ -97,6 +98,8 @@ def create_job(
         raise JobError(f"No product with id {product_id}", 404)
     if not product["is_active"]:
         raise JobError("This product is no longer listed by the store (inactive)", 409)
+    if not questions.set_is_settled(db, product):
+        raise JobError(questions.SET_REFUSED, 409)
 
     engine = db.get(GenerationEngine, engine_code)
     if engine is None or not engine.is_enabled:
@@ -187,6 +190,11 @@ def create_picture_job(
         raise JobError(f"No product with id {picture.product_id}", 404)
     if not product["is_active"]:
         raise JobError("This product is no longer listed by the store (inactive)", 409)
+    if not questions.set_is_settled(db, product, picture):
+        raise JobError(questions.SET_REFUSED, 409)
+    waiting = questions.open_ones(questions.of(db, [picture])[picture.id])
+    if waiting:
+        raise JobError("A person has to look at this picture first. " + " ".join(q.text for q in waiting), 409)
     engine = db.get(GenerationEngine, engine_code)
     if engine is None or not engine.is_enabled:
         raise JobError(f"Engine '{engine_code}' is not available")
@@ -237,6 +245,9 @@ def retry_job(db: Session, job: GenerationJob) -> GenerationJob:
     product = get_product(db, job.product_id)
     if product is None:
         raise JobError(f"Product {job.product_id} no longer exists", 404)
+    picture = db.get(ProductPicture, job.picture_id) if job.picture_id else None
+    if not questions.set_is_settled(db, product, picture):
+        raise JobError(questions.SET_REFUSED, 409)
     new = GenerationJob(
         product_id=job.product_id,
         engine_code=job.engine_code,

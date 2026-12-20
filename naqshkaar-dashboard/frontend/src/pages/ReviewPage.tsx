@@ -12,12 +12,17 @@ import { LazyModelStage } from "../components/LazyModelViewer";
 import { ASSET_STATUS, explainReason, formatBytes, formatPrice, formatSize, sizedImage } from "../format";
 import { IconAlertTriangle, IconCheck, IconKeyboard, IconRefresh, IconRotateClockwise, IconX } from "../icons";
 import { actionFor, KEYS } from "../reviewKeys";
-import type { Asset, Check, ReviewItem } from "../types";
+import type { Asset, Check, ReviewItem, SetAnswer } from "../types";
 
 const APPROVING_MEANS = [
   "It is this product, and nothing else was built in (no plant, rug, wall or cushion)",
   "It stands upright and its front faces the pink “front” label",
   "Shape, colours and surface look like the photo",
+];
+// A set's picture shows every piece, its size only the main one: "it is good" does not say which of the two is meant.
+const SET_ANSWERS: [SetAnswer, string][] = [
+  ["main_part", "The cut-out shows only the main piece"],
+  ["whole_set", "The size covers the whole set"],
 ];
 const ORDER = { fail: 0, warn: 1, pass: 2, pending: 3 } as const;
 
@@ -240,19 +245,28 @@ export default function ReviewPage() {
                 src={(side === "cutout" ? picture.cutout_url : null) ?? picture.original_url ?? sizedImage(picture.source_url, 800) ?? ""} />
             ) : <Text p="md" size="sm" c="dimmed">No picture yet.</Text>}
           </div>
+          {picture?.ai_mark && (
+            <Badge color="orange" variant="light">{picture.ai_mark === "named" ? "Made by an AI" : "Probably made by an AI"}</Badge>
+          )}
           {picture && picture.problems.length > 0 && <Text size="sm" c="orange">{picture.problems.join(" ")}</Text>}
           <Group gap="xs">
             <Button size="xs" variant="default" disabled={!picture?.cutout_url} onClick={() => setEditing(true)}>Correct the cut-out</Button>
-            {picture?.cutout_url && picture.problems.length > 0 && (
+            {picture?.cutout_url && picture.problems.length > 0 && !picture.asks_about_set && (
               <Button size="xs" color="teal" loading={act.isPending}
-                onClick={() => act.mutate({ run: () => api.acceptPicture(picture.id), done: "Cut-out accepted", leave: !asset })}>
-                The cut-out is good
+                onClick={() => act.mutate({ run: () => api.acceptPicture(picture.id), done: "Picture accepted", leave: !asset })}>
+                It shows this product and the cut-out is good
               </Button>
             )}
+            {picture?.cutout_url && picture.asks_about_set && SET_ANSWERS.map(([answer, label]) => (
+              <Button key={answer} size="xs" color="teal" loading={act.isPending}
+                onClick={() => act.mutate({ run: () => api.acceptPicture(picture.id, answer), done: "Picture accepted", leave: !asset })}>
+                {label}
+              </Button>
+            ))}
           </Group>
           <Group gap={6} role="group" aria-label="The product's pictures, best first">
             {item.pictures.map((x) => (
-              <Tooltip key={x.id} label={x.error ?? `Score ${x.score ?? 0}${x.cutout_url ? "" : "; cut out on the next run"}`}>
+              <Tooltip key={x.id} label={x.error ?? `${x.ai_mark ? "AI picture. " : ""}Score ${x.score ?? 0}${x.cutout_url ? "" : "; cut out on the next run"}`}>
                 <button type="button" className="thumb-button" aria-pressed={x.chosen} disabled={!!x.error || act.isPending}
                   aria-label={`Use this picture (score ${x.score ?? 0})`}
                   onClick={() => !x.chosen && act.mutate({ run: () => api.choosePicture(x.id), done: "Picture chosen. Regenerate to use it." })}>

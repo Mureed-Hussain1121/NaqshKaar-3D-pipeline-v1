@@ -95,6 +95,7 @@ product_images = Table(
     Column("is_primary", Boolean),
     Column("width_px", Integer),  # as the store states it; may be empty
     Column("height_px", Integer),
+    Column("ai_mark", Text),  # named | probable (scraper migration 0007)
 )
 
 CONTRACT_TABLES = (stores, categories, products, product_images)

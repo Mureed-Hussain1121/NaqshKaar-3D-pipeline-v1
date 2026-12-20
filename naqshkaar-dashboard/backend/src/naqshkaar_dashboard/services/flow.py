@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from sqlalchemy import Engine, delete, select, text
@@ -31,7 +31,7 @@ from naqshkaar_dashboard.models import (
     SelectedProduct,
     candidate_order,
 )
-from naqshkaar_dashboard.services import assets, jobs, pictures, publish
+from naqshkaar_dashboard.services import assets, jobs, pictures, publish, questions
 from naqshkaar_dashboard.storage import Storage
 
 log = logging.getLogger(__name__)
@@ -64,6 +64,10 @@ class Facts:
     published_asset: Any = None
     published_sha256: str | None = None  # which file of it
     engine_online: bool = True
+    questions: dict[int, list[questions.Question]] = field(default_factory=dict)  # by picture id
+
+    def problems(self, picture: ProductPicture | None) -> list[str]:
+        return pictures.problems(picture, self.questions.get(picture.id, []) if picture is not None else [])
 
 
 def _same_size(asset: Asset, product: Any) -> bool:
@@ -76,11 +80,12 @@ def _failed(asset: Asset) -> set[str]:
 
 
 def _prepared(f: Facts) -> bool:
-    """Every picture is fetched and the best few are cut out."""
-    listed = [p for p in f.pictures if p.listed][: get_settings().pictures_per_product]  # `run` fetches no more
+    """Every picture worth it is fetched, and the best few are cut out."""
+    listed = pictures.to_fetch(f.pictures)  # `run` fetches no more
     waiting = [p for p in listed if not p.error and not p.stored_path]
     cut = [p for p in listed if p.cutout_path]
     can = [p for p in listed if not p.error and p.stored_path]
+    can = [p for p in can if not questions.open_ones(f.questions.get(p.id, []))] or can[:1]  # as cut_best does
     return bool(listed) and not waiting and len(cut) >= min(get_settings().cutouts_per_product, len(can))
 
 
@@ -104,9 +109,9 @@ def next_try(f: Facts) -> Step:
         return Step("picture_ok", "person", "Correct its corners or cut-out, or choose another picture, then build it again",
                     f"It was not usable ({why}).")  # fmt: skip
     by_person = next((p for p in f.pictures if p.chosen and p.chosen_by), None)
-    if by_person is not None and by_person.id not in tried and not pictures.problems(by_person):
+    if by_person is not None and by_person.id not in tried and not f.problems(by_person):
         return Step("picture_ok", "dashboard", "Try the picture a person chose", todo="queue", picture_id=by_person.id)
-    if here is not None and tried[here.id] < s.candidates and not pictures.problems(here):
+    if here is not None and tried[here.id] < s.candidates and not f.problems(here):
         return Step("picture_ok", "dashboard", "Make another candidate from the same picture", todo="queue",
                     picture_id=here.id, seed=100 * tried[here.id] + 1)  # fmt: skip
     # another picture may show another colour: what a person chose is not swapped for it
@@ -114,9 +119,11 @@ def next_try(f: Facts) -> Step:
         for picture in f.pictures:
             if picture.id in tried or not picture.listed or picture.error or (picture.score or 0) < s.picture_min_score:
                 continue
+            if questions.open_ones(f.questions.get(picture.id, [])) or pictures.too_small(picture):
+                continue  # only a person can say that it may be used
             if not picture.cutout_path:
                 return Step("picture_ok", "dashboard", "Cut out the next picture", todo="prepare", picture_id=picture.id)
-            if not pictures.problems(picture):
+            if not f.problems(picture):
                 return Step("picture_ok", "dashboard", "Try the next picture", todo="queue", picture_id=picture.id)
     if only_shape:
         worst = min(a.distortion or 0 for a in made)
@@ -194,7 +201,7 @@ def decide(f: Facts) -> Step:
         return Step("size_ok", "person", "Choose the picture of this colour or size", unsure[0].message)
     if chosen is not None and not chosen.cutout_path and not chosen.error:
         return Step("size_ok", "dashboard", "Cut out the chosen picture", todo="prepare", picture_id=chosen.id)
-    why = pictures.problems(chosen)
+    why = f.problems(chosen)
 
     refused = [a for a in f.assets if a.status == "needs_correction" and _same_size(a, p)]
     rejected = [a for a in f.assets if a.status == "rejected" and _same_size(a, p)]
@@ -249,13 +256,14 @@ def load(db: Session, product_ids: list[int]) -> list[Facts]:
             {"ids": product_ids},
         )
     }
+    asked = questions.of(db, [p for rows_ in photo.values() for p in rows_])
     online = {code for worker in jobs.online_workers(db) for code in worker.engines or []}
     out = []
     for product_id in product_ids:
         product = rows.get(product_id)
         if product is None:
             continue
-        ordered = sorted(photo[product_id], key=pictures.best_first)
+        ordered = pictures.in_order(photo[product_id], asked)
         active = [j for j in queue[product_id] if j.status in ACTIVE_JOB_STATUSES]
         out.append(Facts(
             product=product, category=slugs.get(product["category_id"]),
@@ -263,6 +271,7 @@ def load(db: Session, product_ids: list[int]) -> list[Facts]:
             pictures=ordered, assets=made[product_id], jobs=queue[product_id], published_asset=sent[product_id].asset_id if product_id in sent else None,
             published_sha256=sent[product_id].model_sha256 if product_id in sent else None,
             engine_online=all(j.engine_code in online for j in active),
+            questions={p.id: asked[p.id] for p in ordered},
         ))  # fmt: skip
     return out
 
@@ -423,6 +432,16 @@ def after_checks(engine: Engine, storage: Storage) -> int:
     return started
 
 
+def cut_best(db: Session, storage: Storage, remover: cutout.Remover, product_id: int, wanted: int | None = None) -> int:
+    """Cut out the best few pictures, whichever is asked for now and the chosen one. The server goes on to the next
+    picture by itself, so that one must be ready; one that only a person may allow can wait. Returns how many were made."""
+    rows = [p for p in pictures.all_of(db, product_id) if p.listed and p.stored_path and not p.error]
+    asked = questions.of(db, rows)
+    free = [p for p in rows if not questions.open_ones(asked[p.id])] or rows[:1]
+    todo = free[: get_settings().cutouts_per_product] + [p for p in rows if p.id == wanted or p.chosen]
+    return pictures.cut_out(db, storage, remover, list({p.id: p for p in todo}.values()))
+
+
 def run(engine: Engine, storage: Storage, shop: pictures.PictureShop | None, remover: cutout.Remover | None,
         product_ids: list[int], *, engine_code: str, say: Callable[[str], None] = lambda line: None,
         queue: bool = True) -> Done:  # fmt: skip
@@ -442,7 +461,7 @@ def run(engine: Engine, storage: Storage, shop: pictures.PictureShop | None, rem
         closed: set[str] = set()  # why a picture server is not asked any more, each said once
         for n, (product_id, _) in enumerate(wanting, 1):
             with session_scope(engine) as db:
-                ids = [p.id for p in pictures.sync(db, product_id) if p.listed][: get_settings().pictures_per_product]
+                ids = [p.id for p in pictures.to_fetch(pictures.sync(db, product_id))]
             fetched = 0
             for picture_id in ids:
                 with session_scope(engine) as db:
@@ -461,11 +480,8 @@ def run(engine: Engine, storage: Storage, shop: pictures.PictureShop | None, rem
     if remover is not None:
         for n, (product_id, wanted) in enumerate(wanting, 1):
             with session_scope(engine) as db:
-                rows = [p for p in pictures.all_of(db, product_id) if p.listed and p.stored_path and not p.error]
-                # the best ones, and whichever picture is asked for now
-                todo = rows[: get_settings().cutouts_per_product] + [p for p in rows if p.id == wanted or p.chosen]
                 try:
-                    made = pictures.cut_out(db, storage, remover, list({p.id: p for p in todo}.values()))
+                    made = cut_best(db, storage, remover, product_id, wanted)
                 except (cutout.CutoutModelMissing, RuntimeError) as exc:
                     done.problems.append(str(exc))
                     break
@@ -504,25 +520,30 @@ CALIBRATION: list[tuple[str, set[str], tuple[str, ...] | None]] = [
 ]  # fmt: skip
 
 
+def fits(kind: tuple[str, set[str], tuple[str, ...] | None], f: Facts) -> bool:
+    _, categories, words = kind
+    about = " ".join(str(f.product[k] or "") for k in ("title", "material", "color", "description")).lower()
+    return f.category in categories and (not words or any(w in about for w in words))
+
+
 def calibration(db: Session) -> list[tuple[str, int | None, str]]:
-    """(kind, product id or None, title or why none fits) for the eight kinds; never the same product twice."""
-    ids = everything(db)
+    """(kind, product id or None, title or why none fits) for the eight kinds; never the same product twice.
+    From the products the team works on, when they are chosen."""
+    ids = selected(db) or everything(db)
     ready = {}
     for f in load(db, ids):
         chosen = next((p for p in f.pictures if p.chosen), None)
-        if decide(f).stage not in ("scraped", "size_ok") and not pictures.problems(chosen):
+        if decide(f).stage not in ("scraped", "size_ok") and not f.problems(chosen):
             ready[f.product["id"]] = f
     out, used = [], set()
-    for name, categories, words in CALIBRATION:
-        best = None
+    for kind in CALIBRATION:
+        name, best = kind[0], None
         for product_id, f in ready.items():
-            p = f.product
-            about = " ".join(str(p[k] or "") for k in ("title", "material", "color", "description")).lower()
-            if product_id in used or f.category not in categories or (words and not any(w in about for w in words)):
+            if product_id in used or not fits(kind, f):
                 continue
             score = next((x.score or 0.0 for x in f.pictures if x.chosen), 0.0)
             if best is None or score > best[0]:
-                best = (score, product_id, p["title"])
+                best = (score, product_id, f.product["title"])
         if best is None:
             out.append((name, None, "no product of this kind has a good size and picture yet"))
         else:

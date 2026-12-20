@@ -38,8 +38,8 @@ Still to do once, by the owner:
 
 | | What | How |
 |---|---|---|
-| 1 | New prices, stock and sizes; the list of what to model | scraper: `scripts\weekly.ps1` (about a minute per product; leave it running) |
-| 2 | Pictures, cut-outs, jobs | dashboard: `scripts\run.ps1 -Select <path>\targets.txt` (about 35 s per new picture) |
+| 1 | New prices, stock and sizes | scraper: `scripts\weekly.ps1` (about 15 minutes) |
+| 2 | Pictures, cut-outs, jobs | dashboard: `scripts\run.ps1` (about 35 s per new picture) |
 | 3 | Put right what the Flow page gives to **You** | mostly: a size to check, a cut-out to correct |
 | 4 | The GPU computer makes the models | nothing to do; the header shows whether it is online |
 | 5 | Review | the **Review** page; press `?` for the keys. `A` approve, `R` reject, `J` next |
@@ -48,6 +48,27 @@ Still to do once, by the owner:
 
 A new price or stock needs no new model. A new **size** does not either, if the old model still fits: it is fitted again and waits
 for a short review.
+
+## A new list of products to model
+
+The scraper offers candidates, the dashboard looks at their pictures and makes the final list:
+
+1. scraper: `.venv\Scripts\python.exe -m catalogue.cli targets --candidates candidates.json` (the weekly script writes it too)
+2. dashboard: `.venv\Scripts\python.exe -m naqshkaar_dashboard.cli choose <path>\candidates.json --report list.md`. It replaces the
+   list on the Flow page and queues nothing.
+3. `... -m naqshkaar_dashboard.cli contact-sheet <path>\sheet.pdf` and look at every page **before** any GPU time is spent.
+4. `scripts\run.ps1` queues the jobs.
+
+A product gets a place only when nothing waits for a person. These do wait, and the Review page asks about them:
+
+| The page says | What to look for | Then |
+|---|---|---|
+| Made by an AI / probably | Is it exactly the product on the store's page? Often it is not. | Choose a real photo. Accept only when you are sure. |
+| The same picture is shown for … | Which size or colour does the photo show? | Accept it for that one only; the other stays out. |
+| It shows a room | Is it a real photo, and is the whole product in it? | Accept, or choose another. |
+| A set of several pieces | The cut-out keeps all pieces, the size is only the main one's. | Correct the cut-out until only the main piece is left, or set the size of the whole set in the scraper; then press the button that is true. |
+
+An AI picture is never the published photo either while the store has a real one.
 
 ## What to look at when reviewing
 

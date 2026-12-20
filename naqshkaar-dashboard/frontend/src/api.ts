@@ -2,7 +2,7 @@
 // itself; every change also sends X-Dashboard: 1, which the backend demands (CSRF protection).
 import type {
   Asset, Category, Corner, Engine, FlowOverview, FlowRun, Job, Page, Picture, ProductDetail, ProductSummary,
-  PublishOverview, PublishResult, ReviewList, Stats, Worker,
+  PublishOverview, PublishResult, ReviewList, SetAnswer, Stats, Worker,
 } from "./types";
 
 export class ApiError extends Error {
@@ -111,7 +111,8 @@ export const api = {
   reviewList: (all: boolean) => request<ReviewList>("GET", `/api/review${query({ all })}`),
   reviewOne: (productId: number) => request<ReviewList>("GET", `/api/review/${productId}`),
   choosePicture: (id: number) => request<Picture>("POST", `/api/pictures/${id}/choose`),
-  acceptPicture: (id: number) => request<Picture>("POST", `/api/pictures/${id}/accept`),
+  acceptPicture: (id: number, setAnswer?: SetAnswer) =>
+    request<Picture>("POST", `/api/pictures/${id}/accept`, setAnswer ? { set_answer: setAnswer } : undefined),
   saveMask: (id: number, mask: Blob) => {
     const form = new FormData();
     form.append("file", mask, "mask.png");

@@ -194,6 +194,18 @@ def quick_web_model(request, monkeypatch) -> None:
 # ------------------------------------------------------------------------------ the app
 
 
+@pytest.fixture(autouse=True)
+def _never_the_real_data(test_url, tmp_path, monkeypatch) -> Iterator[None]:
+    """Whatever fixtures a test asks for: no test reads or writes the real database or the real DATA_DIR."""
+    monkeypatch.setenv("DATABASE_URL", test_url)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+    yield
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+
+
 @pytest.fixture
 def env(db, test_url, tmp_path, monkeypatch) -> Iterator[None]:
     """Settings point at the test database and a temporary DATA_DIR; no background sweep."""

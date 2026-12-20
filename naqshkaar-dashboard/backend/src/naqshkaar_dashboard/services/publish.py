@@ -18,6 +18,7 @@ Rules that keep Naqshkaar safe:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -207,14 +208,37 @@ def blockers(db: Session, storage: Storage, product_id: int) -> tuple[list[str],
         reasons.append("The light model file is missing: press Check again on the product's page, then approve it.")
     category = category_slug(db, product["category_id"])
     reasons += [i.message for i in product_issues(product, category, pictures.all_of(db, product_id))]
-    primary = db.execute(
-        select(scraper.product_images.c.source_url).where(
-            scraper.product_images.c.product_id == product_id, scraper.product_images.c.is_primary
-        )
-    ).scalar()
-    if not primary and _persons_picture(db, product_id) is None:
-        reasons.append("No main picture for the thumbnail.")
+    why = product_photo(db, product_id)[2]
+    if why:
+        reasons.append(why)
     return reasons, asset, product
+
+
+def product_photo(db: Session, product_id: int) -> tuple[ProductPicture | None, str | None, str | None]:
+    """The photo the app shows: (our downloaded picture or None, its address, why there is none). What a person chose,
+    else the store's main picture. An AI's picture is taken only when the product has no real one and a person accepted
+    it."""
+    person = _persons_picture(db, product_id)
+    if person is not None and not person.ai_mark:
+        return person, person.source_url, None
+    c = scraper.product_images.c
+    listed = db.execute(select(scraper.product_images).where(c.product_id == product_id).order_by(c.position)).all()
+    if not any(i.is_primary for i in listed):
+        return person, person.source_url if person else None, None if person else "No main picture for the thumbnail."
+    ours = {p.source_url: p for p in pictures.all_of(db, product_id)}
+    real = [i for i in listed if not i.ai_mark and not (i.source_url in ours and ours[i.source_url].ai_mark)]
+    main = next((i for i in real if i.is_primary), None)
+    if main is not None:
+        return None, main.source_url, None
+    chosen = pictures.chosen(db, product_id)
+    best = next((i for i in real if chosen is not None and i.source_url == chosen.source_url), real[0] if real else None)
+    if best is not None:
+        picture = ours.get(best.source_url)
+        return (picture if picture is not None and picture.stored_path else None), best.source_url, None
+    accepted = next((p for p in ours.values() if p.ai_mark and "ai" in (p.confirmed or {}) and p.stored_path), None)
+    if accepted is not None:
+        return accepted, accepted.source_url, None
+    return None, None, "An AI made all its pictures: accept one on the review page, or leave the product out."
 
 
 def _persons_picture(db: Session, product_id: int) -> ProductPicture | None:
@@ -340,8 +364,10 @@ def publish_product(
         # the same file keeps its address; another file gets a new one, or caches would serve the old model
         version = (file_sha256(asset) or "again")[:6]
         model_path = ours.model_path if is_current(ours, asset) else f"models/{folder}/{name}-{version}.glb"
-    by_person = _persons_picture(db, product_id)
-    picture_name = f"{name}-{(by_person.sha256 or '')[:6]}" if by_person else name
+    photo, photo_url, _ = product_photo(db, product_id)
+    # another picture than the store's main one is another file: it gets another address
+    version = photo.sha256 if photo else hashlib.sha256(photo_url.encode()).hexdigest() if photo_url != primary_url else ""
+    picture_name = f"{name}-{version[:6]}" if version else name
     thumbnail_path = f"thumbnails/{folder}/{picture_name}.webp"
     row = build_row(product, store_name, category, cfg, model_path, thumbnail_path)
     wrong = contract_problems(row)
@@ -383,10 +409,10 @@ def publish_product(
 
     uploaded: list[str] = []
     try:
-        if by_person is not None and storage.exists(by_person.stored_path):
-            picture = storage.path(by_person.stored_path).read_bytes()
+        if photo is not None and storage.exists(photo.stored_path):
+            picture = storage.path(photo.stored_path).read_bytes()
         else:
-            picture = images.fetch(primary_url, image_client, get_settings().max_input_image_mb * 1024 * 1024)
+            picture = images.fetch(photo_url, image_client, get_settings().max_input_image_mb * 1024 * 1024)
         thumbnail = images.to_webp(picture, cfg.thumbnail_max_px)
         supabase.upload(model_path, storage.path(asset.web_path).read_bytes(), "model/gltf-binary")
         uploaded.append(model_path)

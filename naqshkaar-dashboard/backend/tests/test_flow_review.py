@@ -125,9 +125,9 @@ def test_the_model_approved_last_counts_everywhere(client, A, W, db, make_produc
 
 
 def test_a_product_with_more_pictures_than_are_fetched_goes_on(shop, make_product):  # noqa: F811
-    product = make_product(pictures=tuple(f"plain{n}.jpg" for n in range(8)))
+    product = make_product(pictures=tuple(f"plain{n}.jpg" for n in range(22)))
     done = run(shop, product)
-    assert (done.pictures, done.queued) == (6, 1)
+    assert (done.pictures, done.queued) == (20, 1)  # pictures_per_product
 
 
 def answering(answers):

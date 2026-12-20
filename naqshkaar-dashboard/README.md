@@ -126,6 +126,11 @@ Pictures are downloaded from the store **when the job is created**, converted to
 content hash under `backend/data/`, so a retry gets exactly the same input even if the store
 changes its picture.
 
+Every picture of a product is judged, not only the store's first one. A real photo of this product alone, at least 1,000 px on its
+shortest side, on a plain or transparent background comes first. A picture an AI made (its file says so, or its exact size does),
+one that another colour or size shows too, a room scene, and a set whose size is only the main piece's are never used until a
+person confirms them (`services/questions.py`). `choose` makes the final list, `contact-sheet` shows it on paper.
+
 ## Jobs
 
 `queued → claimed → running → uploaded` (→ `succeeded` after Phase 4's checks). A worker that stops
@@ -178,7 +183,7 @@ One-time setup:
 3. `naqshkaar-dashboard supabase-check` must say all columns present and the bucket readable.
 
 Publishing a product uploads `models/<category>/<handle>-<version>.glb` (the light file) and
-`thumbnails/<category>/<handle>-<version>.webp` (the store's main picture), then adds or updates its row
+`thumbnails/<category>/<handle>-<version>.webp` (a real photo: the store's main picture unless an AI made it), then adds or updates its row
 in `products` as contract v1 says (`contract/catalogue-product/v1`, the same files in all three repositories):
 the app's own category names, prices and sizes as decimal text. Before anything is uploaded the row is checked
 against the contract and the file is read by Naqshkaar's own code (`APP_REPO`).

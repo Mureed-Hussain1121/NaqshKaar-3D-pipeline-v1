@@ -57,6 +57,11 @@ def open_picture(data: bytes) -> Image.Image:
         raise PictureError(f"not a usable picture: {exc}") from exc
 
 
+def says_ai(data: bytes) -> bool:
+    """The file's own provenance note (C2PA / IPTC) says that a trained model made the picture."""
+    return b"trainedAlgorithmicMedia" in data or b"TrainedAlgorithmicMedia" in data
+
+
 def to_lab(rgb: np.ndarray) -> np.ndarray:
     """sRGB 0..255 (..., 3) -> CIE Lab (D65). Distances in Lab are close to how different colours look."""
     c = np.asarray(rgb, dtype=np.float64) / 255.0
@@ -74,6 +79,9 @@ def to_lab(rgb: np.ndarray) -> np.ndarray:
 def _small(img: Image.Image, mask: Image.Image | None) -> tuple[np.ndarray, np.ndarray | None]:
     scale = LOOK_PX / max(img.size)
     size = (max(8, round(img.width * scale)), max(8, round(img.height * scale)))
+    if img.mode == "RGBA":  # what is under the transparent part is not to be seen: show it on white
+        mask = mask if mask is not None else img.getchannel("A")
+        img = Image.alpha_composite(Image.new("RGBA", img.size, "white"), img)
     rgb = np.asarray(img.convert("RGB").resize(size, Image.Resampling.BILINEAR))
     small = None if mask is None else np.asarray(mask.resize(size, Image.Resampling.BILINEAR)) > 127
     return rgb, small

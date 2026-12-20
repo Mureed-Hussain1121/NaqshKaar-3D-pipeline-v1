@@ -205,6 +205,7 @@ export interface PublishResult {
 }
 
 export type Corner = [number, number];
+export type SetAnswer = "main_part" | "whole_set";
 
 export interface Picture {
   id: number;
@@ -224,6 +225,8 @@ export interface Picture {
   chosen: boolean;
   chosen_by: string | null;
   accepted_by: string | null;
+  ai_mark: "named" | "probable" | null; // an AI made it, or probably did
+  asks_about_set: boolean; // several pieces, but the size is only the main one's
   problems: string[];
   error: string | null;
 }
