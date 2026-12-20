@@ -7,7 +7,7 @@ db-check                      database, migration, scraper contract, queue, work
 serve [--host H] [--port P]   run the API and the web UI
 check-models                  check models waiting now (the server does this by itself)
 select FILE                   work on the products in this list (ids from `catalogue targets --ids`)
-choose FILE [--report F]      the final list from the scraper's candidates (`catalogue targets --candidates`), by their pictures
+choose FILE [--report F] [--leave-out F]  the final list from the scraper's candidates (`catalogue targets --candidates`), by their pictures
 contact-sheet FILE [IDS]      a PDF with each product's picture, cut-out, name and size, to look at before GPU time
 run [--no-queue]              do every step that needs no person: pictures, cut-outs, checks, jobs; safe to repeat
 flow [--all] [--json]         where every product is, what stops it and who does what next
@@ -292,7 +292,7 @@ def select_cmd(file: str) -> int:
     return 0
 
 
-def choose_cmd(file: str, report: str | None, fetch: bool) -> int:
+def choose_cmd(file: str, report: str | None, fetch: bool, left_out: str | None) -> int:
     import json
     from pathlib import Path
 
@@ -306,6 +306,7 @@ def choose_cmd(file: str, report: str | None, fetch: bool) -> int:
     problems: list[str] = []
     try:
         offer = choose.read_offer(json.loads(Path(file).read_text(encoding="utf-8")))
+        seen = choose.read_left_out(Path(left_out).read_text(encoding="utf-8")) if left_out else {}
         if fetch:
             clients = image_client()
             try:
@@ -313,7 +314,7 @@ def choose_cmd(file: str, report: str | None, fetch: bool) -> int:
                 problems = choose.prepare(get_engine(), get_storage(), shop, [i for g in offer for i in g["ids"]], say)
             finally:
                 clients.close()
-        ids, text_ = choose.choose(get_engine(), get_storage(), BiRefNet(s.cutout_model), offer, say)
+        ids, text_ = choose.choose(get_engine(), get_storage(), BiRefNet(s.cutout_model), offer, say, seen)
         if not ids:
             print("No candidate has a picture that can be used.", file=sys.stderr)
             return 1
@@ -491,6 +492,7 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("choose")
     p.add_argument("file", help="written by `catalogue targets --candidates`")
     p.add_argument("--report", help="also save the list, what is held and why (Markdown)")
+    p.add_argument("--leave-out", metavar="FILE", help="products whose pictures you saw will not do: `id reason` a line")
     p.add_argument("--no-fetch", action="store_true", help="use only the pictures that are here already")
     p = sub.add_parser("contact-sheet")
     p.add_argument("file", help="the PDF to write")
@@ -529,7 +531,7 @@ def main(argv: list[str] | None = None) -> None:
         "serve": lambda: serve(args.host, args.port),
         "check-models": lambda: check_models(),
         "select": lambda: select_cmd(args.file),
-        "choose": lambda: choose_cmd(args.file, args.report, not args.no_fetch),
+        "choose": lambda: choose_cmd(args.file, args.report, not args.no_fetch, args.leave_out),
         "contact-sheet": lambda: contact_sheet(args.file, args.ids),
         "run": lambda: run_cmd(args.ids, args.engine, not args.no_queue),
         "flow": lambda: flow_cmd(args.all_products, args.as_json),

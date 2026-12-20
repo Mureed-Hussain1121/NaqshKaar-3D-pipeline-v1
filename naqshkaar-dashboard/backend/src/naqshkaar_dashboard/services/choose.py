@@ -102,6 +102,19 @@ def read_offer(data: Any) -> list[dict[str, Any]]:
         raise ValueError("This is not a file written by `catalogue targets --candidates`") from exc
 
 
+def read_left_out(text: str) -> dict[int, str]:
+    """What a person saw in the pictures: one `id reason` a line, `#` starts a remark."""
+    out: dict[int, str] = {}
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        number, _, reason = line.strip().partition(" ")
+        if not number.isdigit() or not reason.strip():
+            raise ValueError(f"Not an id and a reason: {line.strip()!r}")
+        out[int(number)] = reason.strip()
+    return out
+
+
 def photo_bits(img: Image.Image) -> np.ndarray:
     """Is each of 16 x 16 places brighter than its right neighbour? Equal for one photo in two sizes."""
     small = np.asarray(img.convert("L").resize((17, 16), Image.Resampling.BILINEAR), dtype=int)
@@ -115,13 +128,14 @@ def _why_not(f: flow.Facts, chosen: ProductPicture | None) -> list[str]:
     return out + [p for p in f.problems(chosen) if p != NO_CUTOUT]
 
 
-def load(db: Session, storage: Storage, offer: list[dict[str, Any]]) -> Choice:
+def load(db: Session, storage: Storage, offer: list[dict[str, Any]], left_out: dict[int, str] | None = None) -> Choice:
     groups = []
     for g in offer:
         group = Group(g["name"], g["count"], g["at_least"])
         for f in flow.load(db, g["ids"]):
             chosen = next((p for p in f.pictures if p.chosen), None)
-            candidate = Candidate(f, group.name, chosen, _why_not(f, chosen))
+            seen = (left_out or {}).get(f.product["id"])
+            candidate = Candidate(f, group.name, chosen, ([f"Seen by eye: {seen}"] if seen else []) + _why_not(f, chosen))
             if not candidate.why_not and chosen is not None and chosen.stored_path:
                 with Image.open(storage.path(chosen.stored_path)) as img:
                     img.draft("L", (256, 256))
@@ -217,12 +231,12 @@ def prepare(engine: Engine, storage: Storage, shop: pictures.PictureShop, ids: l
 
 
 def choose(engine: Engine, storage: Storage, remover: cutout.Remover | None, offer: list[dict[str, Any]],
-           say: Callable[[str], None] = lambda line: None) -> tuple[list[int], str]:  # fmt: skip
+           say: Callable[[str], None] = lambda line: None, left_out: dict[int, str] | None = None) -> tuple[list[int], str]:  # fmt: skip
     """Pick, cut out what was picked, and pick again when a cut-out shows that a picture will not do. Returns the ids
     and the report."""
     while True:
         with session_scope(engine) as db:
-            choice = pick(load(db, storage, offer))
+            choice = pick(load(db, storage, offer, left_out))
             todo = [c.id for c in choice.picked if not c.picture.cutout_path]
             ids = [c.id for c in choice.picked]
             report = render(choice)

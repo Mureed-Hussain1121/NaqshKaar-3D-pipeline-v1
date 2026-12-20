@@ -56,7 +56,8 @@ The scraper offers candidates, the dashboard looks at their pictures and makes t
 1. scraper: `.venv\Scripts\python.exe -m catalogue.cli targets --candidates candidates.json` (the weekly script writes it too)
 2. dashboard: `.venv\Scripts\python.exe -m naqshkaar_dashboard.cli choose <path>\candidates.json --report list.md`. It replaces the
    list on the Flow page and queues nothing.
-3. `... -m naqshkaar_dashboard.cli contact-sheet <path>\sheet.pdf` and look at every page **before** any GPU time is spent.
+3. `... -m naqshkaar_dashboard.cli contact-sheet <path>\sheet.pdf` and look at every page **before** any GPU time is spent. A picture that
+   will not do (something else is in it, the wrong view): write `id reason` in a text file and run step 2 again with `--leave-out <file>`.
 4. `scripts\run.ps1` queues the jobs.
 
 A product gets a place only when nothing waits for a person. These do wait, and the Review page asks about them:

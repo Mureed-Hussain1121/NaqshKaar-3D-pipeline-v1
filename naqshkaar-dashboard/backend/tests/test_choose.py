@@ -370,6 +370,17 @@ def test_what_is_held_is_listed_with_its_reason(db, catalogue):
     assert "Sold out" in report and "An AI probably made" in report and "drawing" in report
 
 
+def test_what_a_person_saw_in_a_picture_keeps_the_product_out_and_is_in_the_report(db, catalogue):
+    bed, other = catalogue("Ana Bed", "bed_single", 100, score=99), catalogue("Bea Bed", "bed_single", 100, score=60)
+    seen = choose.read_left_out(f"# looked at today\n\n{bed} a side table is in the picture\n")
+    with Session(db) as s:
+        choice = choose.pick(choose.load(s, get_storage(), offer(("Beds", 1, [bed, other], None)), seen))
+        assert [c.id for c in choice.picked] == [other]
+        assert "Seen by eye: a side table is in the picture" in choose.render(choice)
+    with pytest.raises(ValueError, match="Not an id and a reason"):
+        choose.read_left_out("12")
+
+
 def test_choosing_cuts_out_only_what_is_picked_and_goes_on_when_a_cutout_disappoints(db, catalogue):
     best = catalogue("Ana Wardrobe", "wardrobe", 100, score=99, cutout_path=None)
     second = catalogue("Bea Wardrobe", "wardrobe", 100, score=90, cutout_path=None)
