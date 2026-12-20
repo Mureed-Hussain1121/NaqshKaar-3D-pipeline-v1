@@ -12,6 +12,7 @@ contact-sheet FILE [IDS]      a PDF with each product's picture, cut-out, name a
 run [--no-queue]              do every step that needs no person: pictures, cut-outs, checks, jobs; safe to repeat
 flow [--all] [--json]         where every product is, what stops it and who does what next
 calibration [--queue]         eight varied products to test the GPU worker with
+gpu-test STEP [--keep]        the first day on the GPU: memory, a, b, c, d, e; makes one comparison sheet a step
 replace-list [--output FILE]  rows entered by hand in Supabase next to what would replace them (reads only)
 get-cutout-model [--from F]   download the background remover (224 MB, MIT) and check it
 supabase-check [--key K]      is Supabase reachable and does its table match? (reads only)
@@ -431,6 +432,78 @@ def calibration_cmd(queue: bool, engine_code: str | None) -> int:
     return 1 if missing else 0
 
 
+def gpu_test_cmd(step: str | None, keep: bool, use: bool, output: str | None, engine_code: str, sleep=None) -> int:
+    import time
+    from pathlib import Path
+
+    from naqshkaar_dashboard.config import get_settings
+    from naqshkaar_dashboard.services import gpu_test
+
+    storage, state = get_storage(), gpu_test.State(get_settings().data_dir)
+    say = lambda line: print(line, flush=True)  # noqa: E731
+    try:
+        if use:
+            with session_scope() as db:
+                settings = gpu_test.use(db, state, engine_code)
+            say(f"{engine_code} uses these settings from now on: {settings}")
+            return 0
+        if step is None:
+            say(f"Kept: {', '.join(state.kept) or 'nothing yet'}")
+            for code, (what, _) in gpu_test.STEPS.items():
+                with session_scope() as db:
+                    made = sum(r.asset is not None for r in gpu_test.results(db, state, code))
+                say(f"  {code}  {what:<32}{made} of {len(state.products) or 8} made")
+            return 0
+        name = "a" if step == "memory" else step
+        if keep and step != "memory":
+            with session_scope() as db:
+                found = gpu_test.results(db, state, name)
+                if not any(r.asset for r in found):
+                    raise jobs.JobError(f"Step {name} has no models yet: run it first")
+                before = state.before(name)
+                judged = gpu_test.verdicts(found, gpu_test.results(db, state, before) if before else None)
+            state.kept = sorted({*state.kept, name})
+            state.save()
+            say(f"Step {name} is kept: {gpu_test.STEPS[name][0]}.")
+            if before and not gpu_test.better_on_most(judged):
+                say(f"Careful: the score was better on only {judged.count('better')} of {len(judged)}. Yours is the last word.")
+            return 0
+        if name > "a" and "a" not in state.kept:
+            raise jobs.JobError("Step a comes first; then `naqshkaar-dashboard gpu-test a --keep`")
+        with session_scope() as db:
+            queued = gpu_test.start(db, storage, state, name, engine_code=engine_code, only_first=step == "memory", say=say)
+        state.save()
+        say(f"{queued} job(s) queued. The dashboard and the worker have to be running; Ctrl+C stops only this waiting.")
+        gpu_test.wait(get_engine(), state, name, say=say, sleep=sleep or time.sleep)
+    except jobs.JobError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        say("Stopped waiting. The jobs go on; the same command picks them up again.")
+        return 1
+    with session_scope() as db:
+        now = gpu_test.results(db, state, name)
+        if step == "memory":
+            for line in gpu_test.memory_report(now[0]):
+                say(line)
+            return 0 if now[0].asset else 1
+        before = state.before(name)
+        old = gpu_test.results(db, state, before) if before else None
+        judged = gpu_test.verdicts(now, old)
+        page = gpu_test.sheet(storage, state, name, now, old)
+    path = Path(output) if output else get_settings().data_dir / "gpu-test" / f"step-{name}.jpg"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    page.save(path, quality=92)
+    for r, verdict in zip(now, judged, strict=True):
+        like = "-" if r.overlap is None else f"{r.overlap:.0%}"
+        say(f"{r.kind:<22} like the photo {like:>4}  {verdict or ''}{'  ' + r.trouble if r.trouble else ''}")
+    if before:
+        say(f"Against step {before}: better on {judged.count('better')} of {len(judged)}, worse on {judged.count('worse')}. "
+            + ("Look at the sheet too." if gpu_test.better_on_most(judged) else "Not better on most: do not keep it."))  # fmt: skip
+    say(f"Sheet: {path.resolve()}\nTo keep it: naqshkaar-dashboard gpu-test {name} --keep")
+    return 0
+
+
 def replace_list(output: str | None) -> int:
     from pathlib import Path
 
@@ -516,6 +589,12 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("calibration")
     p.add_argument("--queue", action="store_true")
     p.add_argument("--engine")
+    p = sub.add_parser("gpu-test")
+    p.add_argument("step", nargs="?", choices=("memory", "a", "b", "c", "d", "e"), help="none: show where the test stands")
+    p.add_argument("--keep", action="store_true", help="this step's change stays for the steps after it")
+    p.add_argument("--use", action="store_true", help="make everything kept the engine's settings for all jobs")
+    p.add_argument("--output", help="the sheet to write (default: DATA_DIR/gpu-test/step-STEP.jpg)")
+    p.add_argument("--engine", default="trellis2")
     p = sub.add_parser("replace-list")
     p.add_argument("--output")
     p = sub.add_parser("get-cutout-model")
@@ -545,6 +624,7 @@ def main(argv: list[str] | None = None) -> None:
         "run": lambda: run_cmd(args.ids, args.engine, not args.no_queue),
         "flow": lambda: flow_cmd(args.all_products, args.as_json),
         "calibration": lambda: calibration_cmd(args.queue, args.engine),
+        "gpu-test": lambda: gpu_test_cmd(args.step, args.keep, args.use, args.output, args.engine),
         "replace-list": lambda: replace_list(args.output),
         "get-cutout-model": lambda: get_cutout_model(args.source),
         "supabase-check": lambda: supabase_check(args.key),

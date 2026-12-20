@@ -238,6 +238,11 @@ def _group(rows: Iterable[Any]) -> dict[int, list[Any]]:
     return out
 
 
+def _only_a_test(asset: Asset) -> bool:
+    """A refused model of the GPU test (gpu_test.py) is no try that counts; a good one may be approved like any other."""
+    return asset.status in ("needs_correction", "rejected") and asset.job is not None and "gpu_test" in (asset.job.params or {})
+
+
 def load(db: Session, product_ids: list[int]) -> list[Facts]:
     if not product_ids:
         return []
@@ -269,7 +274,7 @@ def load(db: Session, product_ids: list[int]) -> list[Facts]:
         out.append(Facts(
             product=product, category=slugs.get(product["category_id"]),
             issues=publish.product_issues(product, slugs.get(product["category_id"]), ordered),
-            pictures=ordered, assets=made[product_id], jobs=queue[product_id], published_asset=sent[product_id].asset_id if product_id in sent else None,
+            pictures=ordered, assets=[a for a in made[product_id] if not _only_a_test(a)], jobs=queue[product_id], published_asset=sent[product_id].asset_id if product_id in sent else None,
             published_sha256=sent[product_id].model_sha256 if product_id in sent else None,
             engine_online=all(j.engine_code in online for j in active),
             questions={p.id: asked[p.id] for p in ordered},
@@ -419,6 +424,7 @@ def after_checks(engine: Engine, storage: Storage) -> int:
                 "SELECT DISTINCT a.product_id, j.engine_code FROM studio.assets a "
                 "JOIN studio.generation_jobs j ON j.id = a.job_id "
                 "WHERE a.status = 'needs_correction' AND j.protocol >= 2 AND j.status = 'succeeded' "
+                "AND NOT jsonb_exists(j.params, 'gpu_test') "  # a test is measured, not repeated
                 "AND j.id = (SELECT id FROM studio.generation_jobs l WHERE l.product_id = a.product_id "
                 "            ORDER BY created_at DESC LIMIT 1)"
             )
