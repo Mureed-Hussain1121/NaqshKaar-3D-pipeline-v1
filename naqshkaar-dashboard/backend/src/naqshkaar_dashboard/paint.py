@@ -139,14 +139,10 @@ def offered(areas: list[dict[str, Any]]) -> bool:
 
 def corrected(rgb: np.ndarray, areas: list[dict[str, Any]]) -> np.ndarray:
     """Colours (n, 3) in sRGB 0..255 with every area's shift applied. Pixels that belong to no area stay."""
-    flat = np.asarray(rgb, dtype=float).reshape(-1, 3)
+    lab = to_lab(np.asarray(rgb, dtype=float).reshape(-1, 3))
     middles = np.array([a["paint"] for a in areas])
     shifts = np.array([a["shift"] or [0.0, 0.0, 0.0] for a in areas])
-    out = np.empty_like(flat)
-    for start in range(0, len(flat), 400_000):  # a 2K texture has 4 million pixels
-        lab = to_lab(flat[start : start + 400_000])
-        out[start : start + 400_000] = from_lab(lab + belongs(lab, middles) @ shifts)
-    return out.reshape(np.shape(rgb))
+    return from_lab(lab + belongs(lab, middles) @ shifts).reshape(np.shape(rgb))
 
 
 def from_lab(lab: np.ndarray) -> np.ndarray:
@@ -167,6 +163,7 @@ def repaint(gltf: dict, binary: bytes, areas: list[dict[str, Any]]) -> tuple[dic
         with Image.open(io.BytesIO(mesh.image_bytes(gltf, binary, index))) as picture:
             has_alpha = "A" in picture.getbands()
             data = np.asarray(picture.convert("RGBA" if has_alpha else "RGB")).copy()
-        data[..., :3] = corrected(data[..., :3], areas).round()
+        for row in range(0, len(data), 128):  # a 4K texture whole, as numbers, would take 800 MB
+            data[row : row + 128, :, :3] = corrected(data[row : row + 128, :, :3], areas).round()
         binary = mesh.set_image(gltf, binary, index, Image.fromarray(data))
     return gltf, binary
