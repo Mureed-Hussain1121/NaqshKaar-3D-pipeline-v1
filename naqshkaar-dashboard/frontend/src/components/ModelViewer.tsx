@@ -123,7 +123,9 @@ export interface StageProps {
 function cameraFrom(view: StageProps["from"]): { position: [number, number, number]; fov: number } {
   if (!view) return { position: [1.8, 1.4, 2.2], fov: 45 };
   const a = (view.azimuth * Math.PI) / 180, e = (view.elevation * Math.PI) / 180;
-  return { position: [4 * Math.sin(a) * Math.cos(e), 4 * Math.sin(e), 4 * Math.cos(a) * Math.cos(e)], fov: Math.max(8, view.fov) };
+  // far away: `Bounds` keeps the direction to the model's middle, which is above the floor this is measured from
+  const far = 500;
+  return { position: [far * Math.sin(a) * Math.cos(e), far * Math.sin(e), far * Math.cos(a) * Math.cos(e)], fov: Math.max(8, view.fov) };
 }
 
 const ignore = () => undefined;

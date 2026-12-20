@@ -14,7 +14,7 @@ from naqshkaar_dashboard import materials, mesh, paint, photo_match, quality, se
 from naqshkaar_dashboard.cutout import to_lab
 from naqshkaar_dashboard.db import get_engine
 from naqshkaar_dashboard.models import Asset
-from naqshkaar_dashboard.services import assets
+from naqshkaar_dashboard.services import assets, flow
 from naqshkaar_dashboard.storage import get_storage
 from test_pictures import FakeRemover, shop  # noqa: F401 - a fixture
 from test_protocol_v2 import WORKER2, complete, run, send
@@ -338,6 +338,17 @@ class TestInTheCheck:
         assert c["paint"] is None and c["photo_match"]["offered"]
         with Session(get_engine()) as s:
             assert get_storage().path(s.get(Asset, a["id"]).glb_path).read_bytes() == generated
+
+    def test_a_model_refused_only_for_its_colours_waits_for_a_person_not_for_the_gpu(self, client, A, W, shop, make_product):  # noqa: F811
+        a = self.checked(client, A, W, shop, make_product, (26, 4, 4))
+        assert a["status"] == "needs_correction" and a["photo_match"]["offered"]
+        assert flow.after_checks(get_engine(), get_storage()) == 0
+        [item] = client.get("/api/review", headers=A).json()["items"]
+        assert "corrected colours" in item["step"]["action"]
+        client.post(f"/api/assets/{a['id']}/paint", headers=A, json={"use": True})
+        assets.check_pending(get_engine(), get_storage())
+        after = client.get(f"/api/assets/{a['id']}", headers=A).json()
+        assert after["status"] == "in_review", [c for c in after["checks"] if c["outcome"] == "fail"]
 
     def test_another_outline_is_a_warning_and_offers_no_colours(self, client, A, W, shop, make_product):  # noqa: F811
         a = self.checked(client, A, W, shop, make_product, (70, 18, 18), size=(0.3, 2.0, 0.3))

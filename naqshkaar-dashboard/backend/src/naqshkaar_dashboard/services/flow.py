@@ -147,6 +147,11 @@ def _person_decided(rejected: list[Asset], refused: list[Asset]) -> bool:
     return max(a.reviewed_at or a.created_at for a in rejected) >= newest.created_at
 
 
+def _latest_try(models: list[Asset]) -> list[Asset]:
+    newest = max(models, key=lambda a: a.created_at)
+    return [a for a in models if a.job_id == newest.job_id]
+
+
 def decide(f: Facts) -> Step:
     """Where this product is and what comes next. Pure: it looks only at `f`."""
     p = f.product
@@ -222,6 +227,9 @@ def decide(f: Facts) -> Step:
         return Step("picture_ok", "person", "Regenerate it, or choose another picture first",
                     reason + (f": {last.review_note}" if last.review_note else "."))  # fmt: skip
     if refused:
+        if any(assets.only_its_colours(a) for a in _latest_try(refused)):
+            return Step("generated", "person", "Compare its corrected colours with the photo: use them, or regenerate",
+                        "Only its colours were refused.")  # fmt: skip
         return next_try(f)
     if f.category in flat.FLAT:
         return Step("picture_ok", "dashboard", "Build it from its size and photo", todo="flat", picture_id=chosen.id)

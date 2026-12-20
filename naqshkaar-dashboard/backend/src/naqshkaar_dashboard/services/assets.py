@@ -564,6 +564,12 @@ def turn(asset: Asset, degrees: int) -> None:
     asset.status = "received"
 
 
+def only_its_colours(asset: Asset) -> bool:
+    """Refused for its colours and nothing else, and there is a correction a person can look at: no GPU time yet."""
+    failed = {c["code"] for c in asset.checks or [] if c["outcome"] == "fail" and c["required"]}
+    return failed == {"colour_match"} and bool((asset.photo_match or {}).get("offered")) and not asset.paint
+
+
 def use_paint(asset: Asset, use: bool, reviewer: str) -> None:
     """The correction of the paint towards the photo, after a person saw before and after. The model is checked again;
     the generated file never changes, so it can always be taken back."""

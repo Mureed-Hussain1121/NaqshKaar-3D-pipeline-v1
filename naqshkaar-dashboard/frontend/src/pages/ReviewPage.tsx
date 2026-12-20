@@ -95,7 +95,7 @@ export default function ReviewPage() {
   // Just finished with: the list on screen is older than that, so it is not the first one again.
   const first = items.find((i) => i.product.id !== left?.id || list.dataUpdatedAt !== left.at);
   const away = useQuery({
-    queryKey: ["review", currentId],
+    queryKey: ["review", "one", currentId], // not ["review", null]: that is the list's own
     queryFn: () => api.reviewOne(currentId!),
     enabled: currentId !== null && list.isSuccess && index < 0,
     refetchInterval: 3_000,
