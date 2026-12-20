@@ -45,8 +45,14 @@ from naqshkaar_dashboard.supabase import Supabase, SupabaseError
 
 def seed() -> int:
     with session_scope() as s:
-        added = []
+        added, updated = [], []
         for spec in seeds.ENGINES:
+            row = s.get(GenerationEngine, spec["code"])
+            if row and any(all(getattr(row, k) == v for k, v in was.items()) for was in seeds.FORMER.get(row.code, [])):
+                for k in seeds.FORMER[row.code][0]:
+                    setattr(row, k, spec[k])
+                updated.append(row.code)
+                continue
             # RETURNING, not rowcount: with ON CONFLICT DO NOTHING the driver may report rowcount
             # as -1 ("unknown"), which is truthy and would claim every engine was added.
             inserted = s.execute(
@@ -57,7 +63,10 @@ def seed() -> int:
             ).first()
             if inserted is not None:
                 added.append(spec["code"])
-    print(f"Engines added: {', '.join(added)}" if added else "Engines: all present (none changed)")
+    if updated:
+        print(f"Engines brought up to date (they still had the former settings): {', '.join(updated)}")
+    if added or not updated:
+        print(f"Engines added: {', '.join(added)}" if added else "Engines: all present (none changed)")
     return 0
 
 

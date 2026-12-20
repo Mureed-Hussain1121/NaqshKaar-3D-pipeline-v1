@@ -29,6 +29,7 @@ from .client import StudioClient
 from .config import WorkerConfig
 from .engines import REGISTRY
 from .engines.base import Engine, EngineUnavailable, InputImage, JobCancelled, JobContext
+from .memory import NotEnoughMemory
 
 log = logging.getLogger("naqshkaar.generator")
 
@@ -170,8 +171,8 @@ class Worker:
         except Exception as exc:  # noqa: BLE001
             stop.set()
             self._fail(job_id, f"{exc.__class__.__name__}: {exc}", lines + [traceback.format_exc()[-4000:]],
-                       retryable=not isinstance(exc, (ValueError,)))
-            if "out of memory" in str(exc).lower():
+                       retryable=not isinstance(exc, (ValueError, NotEnoughMemory)))
+            if isinstance(exc, NotEnoughMemory) or "out of memory" in str(exc).lower():
                 for c in list(self.loaded):
                     self.loaded.pop(c).unload()
         finally:
@@ -214,7 +215,7 @@ class Worker:
                 result = eng.generate(ctx)
                 if not result.glb_path.exists() or result.glb_path.stat().st_size == 0:
                     raise RuntimeError("engine produced no GLB file")
-            except (JobCancelled, EngineUnavailable):
+            except (JobCancelled, EngineUnavailable, NotEnoughMemory):
                 raise
             except Exception as exc:  # noqa: BLE001
                 if "out of memory" in str(exc).lower():

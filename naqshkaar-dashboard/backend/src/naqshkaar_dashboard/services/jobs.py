@@ -212,12 +212,20 @@ def create_picture_job(
         attempts=0, max_attempts=get_settings().job_max_attempts, progress=0.0, runtime_meta={}, log="",
     )  # fmt: skip
     _snapshot_dimensions(job, product)
+    more = _further_cutouts(db, storage, picture) if job.params.get("several_pictures") else []
+    if job.params.get("several_pictures") and not more:
+        raise JobError("Several pictures were asked for, but no other picture of this product has a cut-out", 409)
+    sizes = [(width, height)]
+    for other in more:
+        with Image.open(storage.path(other.cutout_path)) as img:
+            sizes.append(img.size)
     job.inputs = [
         JobInput(
-            position=0, product_image_id=None, source_url=picture.source_url, stored_path=picture.cutout_path,
-            sha256=Path(picture.cutout_path).stem, width_px=width, height_px=height, view_angle="unknown",
+            position=position, product_image_id=None, source_url=p.source_url, stored_path=p.cutout_path,
+            sha256=Path(p.cutout_path).stem, width_px=size[0], height_px=size[1], view_angle="unknown",
             role="cutout",
         )
+        for position, (p, size) in enumerate(zip([picture, *more], sizes, strict=True))
     ]  # fmt: skip
     _append_log(
         job,
@@ -227,6 +235,20 @@ def create_picture_job(
     db.add(job)
     db.flush()
     return job
+
+
+def _further_cutouts(db: Session, storage: Storage, picture: ProductPicture) -> list[ProductPicture]:
+    """Up to three other pictures of the same product (one product is one colour) whose cut-outs raise no question."""
+    from naqshkaar_dashboard.services import pictures  # it builds on this module
+
+    rows = db.scalars(
+        select(ProductPicture)
+        .where(ProductPicture.product_id == picture.product_id, ProductPicture.id != picture.id,
+               ProductPicture.cutout_path.is_not(None))
+        .order_by(ProductPicture.score.desc().nulls_last(), ProductPicture.position)
+    ).all()  # fmt: skip
+    asked = questions.of(db, list(rows))
+    return [p for p in rows if not pictures.problems(p, asked[p.id]) and storage.exists(p.cutout_path)][:3]
 
 
 def cancel_job(job: GenerationJob) -> None:

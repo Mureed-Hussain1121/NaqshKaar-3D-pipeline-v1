@@ -160,6 +160,30 @@ def test_the_real_worker_with_the_mock_engine_exercises_every_path(
             assert found[0].fitted_extents_m["width"] == pytest.approx(1.194, abs=0.001)
 
 
+# ---------------------------------------------------------------- several pictures of one product
+
+
+def test_one_picture_is_sent_unless_several_are_asked_for(shop, make_product):  # noqa: F811
+    product = make_product(pictures=("plain1.jpg", "plain2.jpg", "small.jpg"))
+    run(shop, product, queue=False)
+    with Session(get_engine()) as s:
+        chosen = pictures.chosen(s, product["id"])
+        alone = jobs.create_picture_job(s, get_storage(), picture=chosen, engine_code="mock")
+        assert [i.role for i in alone.inputs] == ["cutout"]
+        several = jobs.create_picture_job(s, get_storage(), picture=chosen, engine_code="mock",
+                                          params={"several_pictures": "join"})  # fmt: skip
+        sent = [i.source_url.rsplit("/", 1)[-1] for i in sorted(several.inputs, key=lambda i: i.position)]
+        assert sent[0] == chosen.source_url.rsplit("/", 1)[-1] and sorted(sent) == ["plain1.jpg", "plain2.jpg"]
+
+
+def test_several_pictures_need_a_second_good_cut_out(shop, make_product):  # noqa: F811
+    product = make_product(pictures=("plain.jpg", "small.jpg"))
+    run(shop, product, queue=False)
+    with Session(get_engine()) as s, pytest.raises(jobs.JobError, match="no other picture"):
+        jobs.create_picture_job(s, get_storage(), picture=pictures.chosen(s, product["id"]), engine_code="mock",
+                                params={"several_pictures": "join"})  # fmt: skip
+
+
 # ---------------------------------------------------------------- stretch limits and the next try
 
 
