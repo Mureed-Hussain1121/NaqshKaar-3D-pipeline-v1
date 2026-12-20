@@ -34,6 +34,10 @@ class Turn(BaseModel):
     degrees: int
 
 
+class Paint(BaseModel):
+    use: bool  # false: back to the paint as it was generated
+
+
 class PublishOptions(BaseModel):
     dry_run: bool = False
     overwrite_manual: bool = False
@@ -75,6 +79,13 @@ def review(asset_id: uuid.UUID, body: Review, db: Session = Depends(get_db), key
 def turn(asset_id: uuid.UUID, body: Turn, db: Session = Depends(get_db), _: ApiKey = Depends(require_admin)):
     asset = _asset(db, asset_id)
     _run(db, lambda: assets.turn(asset, body.degrees))
+    return serializers.asset(asset)
+
+
+@router.post("/assets/{asset_id}/paint")
+def paint(asset_id: uuid.UUID, body: Paint, db: Session = Depends(get_db), key: ApiKey = Depends(require_admin)):
+    asset = _asset(db, asset_id)
+    _run(db, lambda: assets.use_paint(asset, body.use, key.name))
     return serializers.asset(asset)
 
 

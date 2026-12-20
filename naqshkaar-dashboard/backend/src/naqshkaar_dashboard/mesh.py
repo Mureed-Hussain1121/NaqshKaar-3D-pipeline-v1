@@ -9,12 +9,14 @@ Convention (glTF): +Y up, X = width (left-right), Z = depth (front-back), front 
 
 from __future__ import annotations
 
+import io
 import json
 import math
 import struct
 from dataclasses import dataclass
 
 import numpy as np
+from PIL import Image
 
 AXES = ("width", "height", "depth")  # x, y, z
 
@@ -61,6 +63,66 @@ def write_glb(gltf: dict, binary: bytes | None) -> bytes:
         padded = binary + b"\x00" * (-len(binary) % 4)
         body += struct.pack("<I4s", len(padded), b"BIN\x00") + padded
     return struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body
+
+
+def copy_of(gltf: dict) -> dict:
+    return json.loads(json.dumps(gltf))
+
+
+def texture_image(gltf: dict, reference: dict | None) -> int | None:
+    """The picture behind a material's texture, as an index into `images`."""
+    if not reference:
+        return None
+    return gltf["textures"][reference["index"]].get("source")
+
+
+def image_bytes(gltf: dict, binary: bytes, index: int) -> bytes:
+    view = gltf["bufferViews"][gltf["images"][index]["bufferView"]]
+    start = view.get("byteOffset", 0)
+    return binary[start : start + view["byteLength"]]
+
+
+def _append(gltf: dict, binary: bytes, data: bytes, **about: int) -> tuple[bytes, int]:
+    """More data at the end of the file; what was there stays where it is. Changes `gltf`: give it a copy."""
+    start = len(binary) + (-len(binary) % 4)
+    gltf["bufferViews"].append({"buffer": 0, "byteOffset": start, "byteLength": len(data), **about})
+    gltf["buffers"][0]["byteLength"] = start + len(data)
+    return binary.ljust(start, b"\x00") + data, len(gltf["bufferViews"]) - 1
+
+
+def set_image(gltf: dict, binary: bytes, index: int, picture: Image.Image) -> bytes:
+    """Image `index` of this (copied) file replaced by a picture, as PNG: nothing is lost."""
+    buffer = io.BytesIO()
+    picture.save(buffer, "PNG", compress_level=3)
+    binary, view = _append(gltf, binary, buffer.getvalue())
+    gltf["images"][index].update(bufferView=view, mimeType="image/png")
+    return binary
+
+
+_COMPONENT = {5121: np.uint8, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+_WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+
+
+def read_accessor(gltf: dict, binary: bytes, index: int) -> np.ndarray:
+    """Plain (unpacked) numbers: (count, width), or (count,) for a scalar."""
+    accessor = gltf["accessors"][index]
+    view = gltf["bufferViews"][accessor["bufferView"]]
+    kind, width = np.dtype(_COMPONENT[accessor["componentType"]]), _WIDTH[accessor["type"]]
+    start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+    step = view.get("byteStride") or kind.itemsize * width
+    count = accessor["count"]
+    raw = np.frombuffer(binary, np.uint8, (count - 1) * step + kind.itemsize * width, start)
+    rows = np.lib.stride_tricks.as_strided(raw, (count, kind.itemsize * width), (step, 1))
+    out = np.ascontiguousarray(rows).view(kind).reshape(count, width)
+    return out[:, 0] if width == 1 else out
+
+
+def add_indices(gltf: dict, binary: bytes, faces: np.ndarray) -> tuple[bytes, int]:
+    """A new list of triangles for vertices that are there already. Changes `gltf`: give it a copy."""
+    data = np.ascontiguousarray(faces, dtype=np.uint32).tobytes()
+    binary, view = _append(gltf, binary, data, target=34963)
+    gltf["accessors"].append({"bufferView": view, "componentType": 5125, "count": int(faces.size), "type": "SCALAR"})
+    return binary, len(gltf["accessors"]) - 1
 
 
 def external_resources(gltf: dict) -> list[str]:

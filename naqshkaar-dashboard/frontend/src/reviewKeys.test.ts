@@ -8,6 +8,9 @@ describe("actionFor", () => {
     expect(actionFor("a", idle)).toEqual({ do: "approve" });
     expect(actionFor("A", idle)).toEqual({ do: "approve" });
   });
+  it("shows the model from the photo's angle", () => {
+    expect(actionFor("v", idle)).toEqual({ do: "photoAngle" });
+  });
   it("confirms the front with its own key, not with the one that approves", () => {
     expect(actionFor("f", idle)).toEqual({ do: "front" });
     expect(actionFor("f", { ...idle, choosingReason: true })).toBeNull();

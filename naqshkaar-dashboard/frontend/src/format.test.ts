@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { explainReason, formatPrice, formatSize, relativeTime, sizedImage } from "./format";
+import { explainReason, formatPrice, formatSize, labToCss, relativeTime, sizedImage } from "./format";
 
 describe("explainReason", () => {
   it("names the suggested category and gives the exact fix", () => {
@@ -45,5 +45,13 @@ describe("sizedImage", () => {
   it("leaves any other store's URL alone", () => {
     expect(sizedImage("https://example.com/p/a.jpg", 200)).toBe("https://example.com/p/a.jpg");
     expect(sizedImage(null, 200)).toBeNull();
+  });
+});
+
+describe("labToCss", () => {
+  it("gives a measured colour back as the screen shows it", () => {
+    expect(labToCss([0, 0, 0])).toBe("rgb(0 0 0)");
+    expect(labToCss([100, 0, 0])).toBe("rgb(255 255 255)");
+    expect(labToCss([32.8, 25.1, 18.1])).toBe("rgb(120 60 50)");
   });
 });

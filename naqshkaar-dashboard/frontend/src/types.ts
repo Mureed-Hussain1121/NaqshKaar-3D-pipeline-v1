@@ -64,6 +64,28 @@ export interface Check {
   required: boolean;
 }
 
+/** One colour of the model, beside the same place in the photo. Lab: lightness, then two colour axes. */
+export interface PaintArea {
+  share: number;
+  paint: [number, number, number];
+  photo: [number, number, number] | null;
+  shift: [number, number, number] | null;
+  why_not: string | null;
+  limited?: boolean;
+}
+
+/** The model seen from where the photo was taken. */
+export interface PhotoMatch {
+  overlap: number;
+  azimuth: number;
+  elevation: number;
+  fov: number;
+  elsewhere: number | null;
+  areas: PaintArea[];
+  offered: boolean;
+  pictures: 2 | 3;
+}
+
 export interface Asset {
   id: string;
   product_id: number;
@@ -94,6 +116,7 @@ export interface Asset {
   worker_scores: Record<string, unknown>;
   metrics: {
     score?: number;
+    photo_overlap?: number;
     correction?: { width: number; depth: number; height: number };
     colour_difference?: number;
     metal_share?: number;
@@ -103,6 +126,9 @@ export interface Asset {
   };
   needs_stretch_look: boolean;
   front_confirmed_by: string | null;
+  photo_match: PhotoMatch | null;
+  photo_picture_url: string | null; // photo | model | model with corrected colours, as one picture
+  paint: { by: string; at: string } | null; // the correction is in use
   reject_reason: string | null;
   created_at: string;
 }

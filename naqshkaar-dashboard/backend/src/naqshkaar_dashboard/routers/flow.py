@@ -258,6 +258,15 @@ def _review_item(db: Session, f: flow.Facts) -> dict[str, Any]:
     }  # fmt: skip
 
 
+@router.get("/assets/{asset_id}/photo-picture")
+def photo_picture(asset_id: uuid.UUID, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)):
+    """The photo and the model from the photo's angle, side by side (and the model with corrected paint)."""
+    asset = db.get(Asset, asset_id)
+    if asset is None or not asset.photo_match or not storage.exists(assets.photo_picture(asset)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This model was not compared with a photo")
+    return FileResponse(storage.path(assets.photo_picture(asset)), media_type="image/webp")
+
+
 @router.get("/assets/{asset_id}/web-file")
 def web_file(asset_id: uuid.UUID, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)):
     """The light file: exactly what the app will load."""

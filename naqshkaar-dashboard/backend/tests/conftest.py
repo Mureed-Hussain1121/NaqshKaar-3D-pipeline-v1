@@ -191,6 +191,15 @@ def quick_web_model(request, monkeypatch) -> None:
     monkeypatch.setattr(webmodel, "missing", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def no_photo_comparison(request, monkeypatch) -> None:
+    """Finding the photo's angle takes about 6 s a model. Tests marked `photo` do it."""
+    if not request.node.get_closest_marker("photo"):
+        from naqshkaar_dashboard.services import assets
+
+        monkeypatch.setattr(assets, "_photo_comparison", lambda *args: None)
+
+
 # ------------------------------------------------------------------------------ the app
 
 

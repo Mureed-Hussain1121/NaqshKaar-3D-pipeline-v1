@@ -1,6 +1,6 @@
 // The Review page's keyboard, as one pure function, so it can be tested without a browser.
 export type ReviewAction =
-  | { do: "approve" | "front" | "confirmStretch" | "rejectMenu" | "turn" | "turnAround" | "regenerate" | "compare" | "box" | "photo" | "cutout" | "help" | "close" }
+  | { do: "approve" | "front" | "confirmStretch" | "rejectMenu" | "turn" | "turnAround" | "regenerate" | "compare" | "box" | "photoAngle" | "photo" | "cutout" | "help" | "close" }
   | { do: "reason"; index: number }
   | { do: "next" | "previous" | "nextCandidate" | "previousCandidate" };
 
@@ -24,6 +24,7 @@ export const KEYS: [string, string][] = [
   ["K / J", "Previous / next product"],
   ["S", "Compare the generated shape with the fitted one"],
   ["B", "Show or hide the size box"],
+  ["V", "See the model from the photo's angle"],
   ["E", "Correct the cut-out"],
   ["O", "Photo or cut-out"],
   ["?", "These keys"],
@@ -31,7 +32,7 @@ export const KEYS: [string, string][] = [
 
 const PLAIN: Record<string, ReviewAction> = {
   f: { do: "front" }, r: { do: "rejectMenu" }, t: { do: "turn" }, y: { do: "turnAround" }, g: { do: "regenerate" },
-  s: { do: "compare" }, b: { do: "box" }, o: { do: "photo" }, e: { do: "cutout" }, "?": { do: "help" },
+  s: { do: "compare" }, b: { do: "box" }, v: { do: "photoAngle" }, o: { do: "photo" }, e: { do: "cutout" }, "?": { do: "help" },
   j: { do: "next" }, k: { do: "previous" }, arrowright: { do: "nextCandidate" }, arrowleft: { do: "previousCandidate" },
 };
 

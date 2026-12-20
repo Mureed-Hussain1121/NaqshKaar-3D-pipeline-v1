@@ -39,7 +39,10 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["tests"]
 addopts = "-ra"
-markers = ["node: runs the real model tool (Node.js and webmodel/node_modules)"]
+markers = [
+    "node: runs the real model tool (Node.js and webmodel/node_modules)",
+    "photo: compares the model with its photo for real (about 6 s a model)",
+]
 
 [tool.ruff]
 line-length = 100

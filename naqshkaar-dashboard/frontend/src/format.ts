@@ -249,3 +249,12 @@ export const WHO: Record<Who, { label: string; color: string }> = {
   store: { label: "Store", color: "gray" },
   nobody: { label: "Done", color: "teal" },
 };
+
+/** A Lab colour (D65), as the server measures it, for the screen. */
+export function labToCss([l, a, b]: [number, number, number]): string {
+  const fy = (l + 16) / 116;
+  const back = (f: number) => (f > 6 / 29 ? f ** 3 : (f - 16 / 116) / 7.787);
+  const x = 0.95047 * back(fy + a / 500), y = back(fy), z = 1.08883 * back(fy - b / 200);
+  const linear = [3.2404542 * x - 1.5371385 * y - 0.4985314 * z, -0.969266 * x + 1.8760108 * y + 0.041556 * z, 0.0556434 * x - 0.2040259 * y + 1.0572252 * z];
+  return `rgb(${linear.map((v) => Math.min(1, Math.max(0, v))).map((v) => Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055))).join(" ")})`;
+}

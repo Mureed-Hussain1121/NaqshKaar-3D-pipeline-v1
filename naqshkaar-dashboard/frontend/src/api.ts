@@ -104,6 +104,7 @@ export const api = {
     more: { note?: string; reason?: string; stretch_ok?: boolean; front_ok?: boolean } = {},
   ) => request<Asset>("POST", `/api/assets/${id}/review`, { decision, ...more }),
   turn: (id: string, degrees: number) => request<Asset>("POST", `/api/assets/${id}/turn`, { degrees }),
+  usePaint: (id: string, use: boolean) => request<Asset>("POST", `/api/assets/${id}/paint`, { use }),
   checkAgain: (id: string) => request<Asset>("POST", `/api/assets/${id}/check-again`),
 
   flow: (all: boolean) => request<FlowOverview>("GET", `/api/flow${query({ all })}`),

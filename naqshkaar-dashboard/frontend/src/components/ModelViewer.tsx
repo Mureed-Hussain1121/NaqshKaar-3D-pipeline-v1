@@ -115,18 +115,27 @@ export interface StageProps {
   height?: number | string;
   onExtents?: (size: THREE.Vector3) => void;
   label?: string;
+  /** Degrees, as photo_match.py gives them: seen from where the photo was taken. */
+  from?: { azimuth: number; elevation: number; fov: number } | null;
+}
+
+/** A camera in that direction. How far away does not matter: `Bounds` moves it until the model fills the view. */
+function cameraFrom(view: StageProps["from"]): { position: [number, number, number]; fov: number } {
+  if (!view) return { position: [1.8, 1.4, 2.2], fov: 45 };
+  const a = (view.azimuth * Math.PI) / 180, e = (view.elevation * Math.PI) / 180;
+  return { position: [4 * Math.sin(a) * Math.cos(e), 4 * Math.sin(e), 4 * Math.cos(a) * Math.cos(e)], fov: Math.max(8, view.fov) };
 }
 
 const ignore = () => undefined;
 
 /** The picture itself: the model, its light, its shadow and the size box. */
-export function ModelStage({ url, target, fit = false, undo = null, showBox = true, height, onExtents = ignore, label }: StageProps) {
+export function ModelStage({ url, target, fit = false, undo = null, showBox = true, height, onExtents = ignore, label, from = null }: StageProps) {
   const m = complete(target) ? { width: target.width / 100, depth: target.depth / 100, height: target.height / 100 } : null;
   return (
     <ViewerBoundary key={url}>
       <div className="viewer lit" style={height ? { height } : undefined} role="img"
         aria-label={label ?? "3D preview of the generated model. Drag to rotate, scroll to zoom."}>
-        <Canvas camera={{ position: [1.8, 1.4, 2.2], fov: 45 }} dpr={[1, 2]}>
+        <Canvas key={from ? "photo" : "free"} camera={cameraFrom(from)} dpr={[1, 2]}>
           <AppLight />
           <Suspense fallback={null}>
             <Bounds fit clip observe margin={1.2}>

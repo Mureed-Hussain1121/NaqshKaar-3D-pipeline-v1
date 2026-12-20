@@ -13,6 +13,7 @@ import { ASSET_STATUS, formatBytes, relativeTime } from "../format";
 import { IconAlertTriangle, IconCheck, IconDownload, IconRotateClockwise, IconX } from "../icons";
 import type { Asset, Check } from "../types";
 import ModelViewer from "./LazyModelViewer";
+import PhotoComparison from "./PhotoComparison";
 
 const FRONT = "Its front faces the pink “front” label";
 const LOOK_FOR = [
@@ -82,6 +83,7 @@ export default function ModelReview({ asset, productId }: { asset: Asset; produc
       </Group>
 
       <ModelViewer url={asset.file_url} target={asset.target_dimensions_cm} fitted={asset.fitted} />
+      {!busy && <PhotoComparison asset={asset} busy={act.isPending} onUse={(use) => act.mutate(() => api.usePaint(asset.id, use))} />}
 
       {busy && <Text size="sm" c="dimmed">Checking the model: fitting it to the product's real size and measuring it…</Text>}
       {asset.check_error && asset.status === "needs_correction" && failed.length === 0 && (

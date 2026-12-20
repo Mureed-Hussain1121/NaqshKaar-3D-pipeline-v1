@@ -9,6 +9,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import CutoutEditor from "../components/CutoutEditor";
 import { LazyModelStage } from "../components/LazyModelViewer";
+import PhotoComparison from "../components/PhotoComparison";
 import { ASSET_STATUS, explainReason, formatBytes, formatPrice, formatSize, sizedImage } from "../format";
 import { IconAlertTriangle, IconCheck, IconKeyboard, IconRefresh, IconRotateClockwise, IconX } from "../icons";
 import { actionFor, KEYS } from "../reviewKeys";
@@ -47,6 +48,7 @@ function Numbers({ a }: { a: Asset }) {
   const rows: [string, string][] = [
     ["Score", a.metrics.score !== undefined ? String(a.metrics.score) : "—"],
     ["Stretch", a.distortion ? `×${a.distortion.toFixed(3)}` : "—"],
+    ["Like the photo", a.metrics.photo_overlap !== undefined ? `${Math.round(a.metrics.photo_overlap * 100)}%` : "—"],
     ["Colour distance", a.metrics.colour_difference !== undefined ? String(a.metrics.colour_difference) : "—"],
     ["Triangles", a.web_triangles?.toLocaleString() ?? "—"],
     ["File", a.web_size_bytes ? formatBytes(a.web_size_bytes) : "—"],
@@ -79,6 +81,7 @@ export default function ReviewPage() {
   const [compare, setCompare] = useState(false);
   const [frontOf, setFrontOf] = useState<string | null>(null);
   const [box, setBox] = useState(true);
+  const [asPhoto, setAsPhoto] = useState(false); // the 3D view from where the photo was taken
   const [side, setSide] = useState<"photo" | "cutout">("cutout");
   const [rejecting, setRejecting] = useState(false);
   const [note, setNote] = useState("");
@@ -190,6 +193,7 @@ export default function ReviewPage() {
       case "regenerate": regenerate(); break;
       case "compare": if (asset?.metrics.correction) setCompare(asset.needs_stretch_look && e.key.toLowerCase() === "a" ? true : !compare); break;
       case "box": setBox(!box); break;
+      case "photoAngle": setAsPhoto(!asPhoto); break;
       case "photo": setSide(side === "photo" ? "cutout" : "photo"); break;
       case "cutout": if (picture?.cutout_url) setEditing(true); break;
       case "help": setHelp(true); break;
@@ -303,7 +307,14 @@ export default function ReviewPage() {
               </div>
             </Group>
           ) : (
-            <LazyModelStage url={url} target={asset.target_dimensions_cm} showBox={box} height={440} />
+            <LazyModelStage url={url} target={asset.target_dimensions_cm} showBox={box && !asPhoto} height={440} from={asPhoto ? asset.photo_match : null} />
+          )}
+          {asset?.photo_match && !compare && (
+            <Checkbox size="xs" label="See it from the photo's angle" checked={asPhoto} onChange={(e) => setAsPhoto(e.currentTarget.checked)} />
+          )}
+          {asset && !checking && (
+            <PhotoComparison asset={asset} busy={act.isPending}
+              onUse={(use) => act.mutate({ run: () => api.usePaint(asset.id, use), done: "Its colours are changed; it is checked again" })} />
           )}
           {item.candidates.length > 1 && (
             <Group gap="xs" role="group" aria-label="Candidates, best first">

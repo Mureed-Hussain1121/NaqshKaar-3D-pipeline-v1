@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     sharpness_warn: float = 0.2
     loose_warn: float = 0.003  # share of the surface in pieces that touch nothing
     loose_fail: float = 0.05
+    photo_match_warn: float = 0.8  # outline covers less of the photo's than this: a person looks closer
+    paint_match_min: float = 0.85  # and from here on a correction of the paint may be offered
     metal_share_fix: float = 0.25  # more metal than this on a product that is not metal: taken away
 
     # The light file the app loads (webmodel/web.mjs)

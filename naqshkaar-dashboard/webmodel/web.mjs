@@ -139,12 +139,14 @@ async function lightTextures(doc, side, surface, quality) {
       if (isColour) least = Math.min(least ?? 1, 1); // never compressed twice: as it came
       continue;
     }
-    const raw = await sharp(t.getImage())
+    // An opaque file may still carry see-through pixels: they mean nothing, and resizing would blacken their colour.
+    const solid = t.listParents().every((m) => m.propertyType !== 'Material' || m.getAlphaMode() === 'OPAQUE');
+    const raw = await (solid ? sharp(t.getImage()).removeAlpha() : sharp(t.getImage()))
       .resize(most, most, { fit: 'inside', withoutEnlargement: true })
       .raw()
       .toBuffer({ resolveWithObject: true });
     const open = () => sharp(raw.data, { raw: raw.info });
-    const encode = (options) => open().webp({ smartSubsample: true, effort: 4, ...options }).toBuffer();
+    const encode = (options) => open().webp({ smartSubsample: true, effort: 4, exact: true, ...options }).toBuffer();
     const first = slots.includes('normalTexture') ? Math.max(quality, 92) : quality;
     let image = await encode({ quality: first });
     if (isColour) {

@@ -21,7 +21,17 @@ from PIL import Image
 from sqlalchemy import Engine, select, text, update
 from sqlalchemy.orm import Session
 
-from naqshkaar_dashboard import cutout, flat, mesh, quality, scraper, webmodel
+from naqshkaar_dashboard import (
+    cutout,
+    flat,
+    materials,
+    mesh,
+    paint,
+    photo_match,
+    quality,
+    scraper,
+    webmodel,
+)
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import session_scope
 from naqshkaar_dashboard.models import Asset, GenerationJob, ProductPicture
@@ -43,7 +53,9 @@ CHECK_LABELS = {
     "metallic": "Only metal looks like metal",
     "loose_pieces": "Nothing floats or was left over",
     "floor_plate": "No floor built in",
+    "photo_match": "Looks like the photo from its angle",
     "colour_match": "Colours match the photo",
+    "glass": "Glass is see-through",
     "texture": "Texture is sharp",
     "web_file": "Light file for the app",
     "web_detail": "Fabric and grain kept in the light file",
@@ -106,9 +118,10 @@ def _matches(measured: float, expected: float) -> bool:
 
 
 def _light_file(asset: Asset, storage: Storage, fitted: bytes, matrix: np.ndarray, remove_metal: bool,
-                target: tuple[float, float, float] | None) -> tuple[bytes, dict[str, Any], str]:  # fmt: skip
-    """The file for the app. A light file the worker sent is used when it really is the same model."""
-    if asset.worker_web_path and storage.exists(asset.worker_web_path):
+                target: tuple[float, float, float] | None, changed: bool) -> tuple[bytes, dict[str, Any], str]:  # fmt: skip
+    """The file for the app. A light file the worker sent is used when it really is the same model: not when its paint,
+    metal or glass was put right here (`changed`)."""
+    if not changed and asset.worker_web_path and storage.exists(asset.worker_web_path):
         try:
             gltf, binary = mesh.read_glb(storage.path(asset.worker_web_path).read_bytes())
             if remove_metal:
@@ -171,6 +184,54 @@ def _check_looks(checks: Checks, db: Session, storage: Storage, asset: Asset, pr
         checks.add("texture", "pass", f"{surface.texture_px} px, detail {surface.sharpness:.1f}")
 
 
+def _photo_comparison(checks: Checks, db: Session, storage: Storage, asset: Asset, category: str | None, scene: Any) -> None:
+    """The model beside its photo, from the photo's angle: how well the outlines cover each other, and what the paint of
+    each colour area is in the photo. Both only inform; a person decides."""
+    s = get_settings()
+    asset.photo_match = None
+    picture = db.get(ProductPicture, asset.picture_id) if asset.picture_id else None
+    if picture is None or not picture.cutout_path or not storage.exists(picture.cutout_path) or category in flat.FLAT:
+        return  # a rug or a picture is made from the photo itself
+    with Image.open(storage.path(picture.cutout_path)) as opened:
+        photo = opened.convert("RGBA")
+    surface = quality.sample(scene, 60_000)
+    try:
+        match = photo_match.find(surface, photo)
+    except ValueError:  # an empty cut-out
+        return
+    good = match.overlap >= s.paint_match_min and match.elsewhere is None
+    areas = asset.paint["areas"] if asset.paint else paint.compare(surface, photo, match) if good else []
+    found = {**match.as_json(), "areas": areas, "offered": not asset.paint and paint.offered(areas), "pictures": 2}
+
+    side = 480
+    dense = quality.sample(scene, 400_000)
+    tiles = [photo_match.photo(photo, side), photo_match.draw(dense, match, side)]
+    if asset.paint or found["offered"]:
+        tiles.append(photo_match.draw(dense, match, side, paint.corrected(dense.colour, areas)))
+        found["pictures"] = 3
+    buffer = io.BytesIO()
+    photo_match.beside(tiles, side).save(buffer, "WEBP", quality=90)
+    storage.write(photo_picture(asset), buffer.getvalue())
+    asset.photo_match = found
+
+    asset.metrics = {**asset.metrics, "photo_overlap": found["overlap"]}
+    if match.overlap < s.photo_match_warn:
+        checks.add("photo_match", "warn",
+                   f"Its outline covers only {match.overlap:.0%} of the photo's: compare them side by side. Something else may "
+                   "be in the cut-out, or the shape is wrong.", match.overlap)  # fmt: skip
+    elif match.elsewhere is not None:
+        checks.add("photo_match", "warn",
+                   f"{match.overlap:.0%}, but another side of it fits the photo better: is its front at the front label?",
+                   match.overlap)  # fmt: skip
+    else:
+        checks.add("photo_match", "pass", f"The outlines cover each other by {match.overlap:.0%}.", match.overlap)
+
+
+def photo_picture(asset: Asset) -> str:
+    """The photo, the model from its angle and (with a correction) the model corrected, next to each other."""
+    return f"assets/{asset.id}.photo.webp"
+
+
 def _score(asset: Asset) -> float:
     """One number to put the better candidate first. It decides nothing else."""
     m = asset.metrics
@@ -178,6 +239,8 @@ def _score(asset: Asset) -> float:
     if asset.distortion:
         score -= min(40.0, (asset.distortion - 1.0) * 250)
     score -= min(30.0, m.get("colour_difference") or 0.0)
+    if m.get("photo_overlap") is not None:  # 0.95 is as good as it gets: a photo is never a perfect outline
+        score -= min(30.0, 80 * max(0.0, 0.95 - m["photo_overlap"]))
     score -= min(20.0, 200 * (m.get("loose") or {}).get("share", 0.0))
     score -= 5.0 if (m.get("texture_px") or 0) < 1024 else 0.0
     return round(max(0.0, score), 1)
@@ -285,7 +348,16 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
     metal = quality.metal_share(surface)
     asset.metrics = {**asset.metrics, "metal_share": round(metal, 3)}
     remove_metal = metal > settings.metal_share_fix and not quality.is_metal_product(product["material"], category)
-    if remove_metal:
+    metal_parts = materials.metal_areas(surface) if remove_metal and materials.names_metal_part(product["material"]) else []
+    changed = False
+    if metal_parts:
+        gltf, binary = materials.keep_metal(gltf, binary, surface, metal_parts)
+        changed, remove_metal = True, False
+        asset.metrics = {**asset.metrics, "metal_removed": True}
+        checks.add("metallic", "warn",
+                   f"{metal:.0%} was marked as metal. The store names a metal part: {len(metal_parts)} colour area(s) that are "
+                   "metal all over were kept, the rest was cleaned. Look at both.", metal)  # fmt: skip
+    elif remove_metal:
         gltf = mesh.without_metal(gltf)
         asset.metrics = {**asset.metrics, "metal_removed": True}
         checks.add("metallic", "warn",
@@ -294,6 +366,19 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
     else:
         checks.add("metallic", "pass", f"{metal:.0%} metal", metal)
 
+    if materials.names_glass(product["material"], product["title"]):
+        clear = materials.see_through_share(surface)
+        if clear >= materials.GLASS_LEAST:
+            gltf, binary, faces = materials.make_glass(gltf, binary)
+            changed = changed or faces > 0
+            checks.add("glass", "pass", f"{clear:.0%} of the surface is see-through; the rest stays solid.", clear)
+        else:
+            checks.add("glass", "warn", "The store names glass, but nothing of the model is see-through.", clear)
+
+    before_paint = mesh.write_glb(mesh.wrap_scene(gltf, matrix), binary) if asset.paint else None
+    if asset.paint:
+        gltf, binary = paint.repaint(gltf, binary, asset.paint["areas"])
+        changed = True
     fitted = mesh.write_glb(mesh.wrap_scene(gltf, matrix), binary)
     try:
         reloaded, _ = _load_scene(fitted)
@@ -315,6 +400,7 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
                        {"measured": measured, "expected": want})  # fmt: skip
 
     _check_looks(checks, db, storage, asset, product, reloaded, quality.sample(reloaded))
+    _photo_comparison(checks, db, storage, asset, category, _load_scene(before_paint)[0] if before_paint else reloaded)
 
     rel = f"assets/{asset.id}.fit.glb"
     storage.write(rel, fitted)
@@ -322,7 +408,7 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
 
     asset.web_path = asset.web_size_bytes = asset.web_triangles = None
     try:
-        light, info, made_by = _light_file(asset, storage, fitted, matrix, remove_metal, target)
+        light, info, made_by = _light_file(asset, storage, fitted, matrix, remove_metal, target, changed)
     except webmodel.WebModelError as exc:
         checks.add("web_file", "fail", f"The light file for the app could not be made. {exc}")
         return finish("needs_correction", str(exc))
@@ -475,6 +561,23 @@ def turn(asset: Asset, degrees: int) -> None:
     if asset.status in ("checking", "received"):
         raise JobError("This model is being checked; wait a moment", 409)
     asset.yaw_deg = (asset.yaw_deg + degrees) % 360
+    asset.status = "received"
+
+
+def use_paint(asset: Asset, use: bool, reviewer: str) -> None:
+    """The correction of the paint towards the photo, after a person saw before and after. The model is checked again;
+    the generated file never changes, so it can always be taken back."""
+    if asset.status not in ("in_review", "needs_correction"):
+        raise JobError(f"This model is {asset.status}; its colours cannot be changed now", 409)
+    if use:
+        found = asset.photo_match or {}
+        if asset.paint or not found.get("offered"):
+            raise JobError("No correction is offered for this model", 409)
+        asset.paint = {"areas": found["areas"], "by": reviewer, "at": now_utc().isoformat()}
+    elif asset.paint:
+        asset.paint = None
+    else:
+        raise JobError("This model has no correction", 409)
     asset.status = "received"
 
 

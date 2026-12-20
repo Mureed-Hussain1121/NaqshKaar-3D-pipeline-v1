@@ -53,3 +53,6 @@
 .thumb-button[aria-pressed="true"] { border-color: var(--mantine-primary-color-filled); }
 .mask-canvas { width: 100%; max-height: 65vh; object-fit: contain; touch-action: none; cursor: crosshair; display: block; border-radius: var(--mantine-radius-sm); }
 kbd { font: 600 11px ui-monospace, monospace; border: 1px solid var(--mantine-color-default-border); border-radius: 4px; padding: 0 5px; }
+.photo-strip { width: 100%; display: block; background: #fff; border-radius: var(--mantine-radius-sm); }
+.strip-labels { display: grid; }
+.swatch { display: inline-block; width: 22px; height: 22px; border-radius: 4px; border: 1px solid var(--mantine-color-default-border); }

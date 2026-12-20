@@ -41,6 +41,7 @@ class Surface:
     normals: np.ndarray
     colour: np.ndarray  # sRGB 0..255
     metallic: np.ndarray  # 0..1
+    alpha: np.ndarray  # 0..1 as the texture has it, also where the file calls itself opaque
     texture_px: int  # shortest side of the smallest colour texture; 0 = no texture
     sharpness: float  # fine detail in the colour texture (see `_detail`)
 
@@ -94,7 +95,7 @@ def sample(scene, n: int = SAMPLES) -> Surface:
         points = (mesh.vertices[mesh.faces[faces]] * weights).sum(axis=1)
         colour = np.full((count, 3), 255.0)
         tint = np.ones(3)  # glTF stores baseColorFactor in linear light, textures in sRGB
-        metallic = np.zeros(count)
+        metallic, alpha = np.zeros(count), np.ones(count)
         visual = mesh.visual
         uv = getattr(visual, "uv", None)
         material = getattr(visual, "material", None)
@@ -109,7 +110,8 @@ def sample(scene, n: int = SAMPLES) -> Surface:
             if uv is not None and (texture is not None or rough is not None):
                 at = (np.asarray(uv)[mesh.faces[faces]] * weights).sum(axis=1)
                 if texture is not None:
-                    colour = _lookup(texture, at, "RGB").astype(float)
+                    found = _lookup(texture, at, "RGBA").astype(float)
+                    colour, alpha = found[:, :3], found[:, 3] / 255.0
                     sizes.append(min(texture.size))
                     details.append((area, _detail(texture)))
                 if rough is not None:
@@ -119,8 +121,8 @@ def sample(scene, n: int = SAMPLES) -> Surface:
         elif getattr(visual, "kind", None) == "vertex":
             shades = np.asarray(visual.vertex_colors, dtype=float)[:, :3]
             colour = (shades[mesh.faces[faces]] * weights).sum(axis=1)
-        parts.append((points, mesh.face_normals[faces], colour, metallic))
-    joined = [np.concatenate([p[i] for p in parts]) for i in range(4)]
+        parts.append((points, mesh.face_normals[faces], colour, metallic, alpha))
+    joined = [np.concatenate([p[i] for p in parts]) for i in range(5)]
     weight = sum(a for a, _ in details)
     return Surface(*joined, min(sizes, default=0), sum(a * d for a, d in details) / weight if weight else 0.0)
 
