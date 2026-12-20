@@ -12,6 +12,7 @@ another picture, and when none is left a person is asked to check the listed siz
 from __future__ import annotations
 
 import logging
+import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
@@ -514,7 +515,8 @@ CALIBRATION: list[tuple[str, set[str], tuple[str, ...] | None]] = [
     ("wardrobe", {"wardrobe", "wardrobe_wooden"}, None),
     ("king bed", {"bed_king"}, None),
     ("glass or metal table", {"coffee_table", "side_table", "dining_table", "desk"}, ("glass", "metal", "steel", "chrome", "iron")),
-    ("thin-legged table", {"side_table", "coffee_table", "desk", "nightstand"}, None),
+    ("thin-legged table", {"side_table", "coffee_table", "desk", "nightstand"},
+     ("metal frame", "pipe", "iron", "slim leg", "thin leg")),  # not a closed box
     ("office chair", {"study_chair"}, None),
     ("L-shaped sofa", {"sofa_set_l_corner"}, None),
 ]  # fmt: skip
@@ -523,7 +525,8 @@ CALIBRATION: list[tuple[str, set[str], tuple[str, ...] | None]] = [
 def fits(kind: tuple[str, set[str], tuple[str, ...] | None], f: Facts) -> bool:
     _, categories, words = kind
     about = " ".join(str(f.product[k] or "") for k in ("title", "material", "color", "description")).lower()
-    return f.category in categories and (not words or any(w in about for w in words))
+    # whole words: "environment" is not iron
+    return f.category in categories and (not words or any(re.search(rf"\b{w}", about) for w in words))
 
 
 def calibration(db: Session) -> list[tuple[str, int | None, str]]:

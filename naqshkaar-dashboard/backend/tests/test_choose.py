@@ -370,6 +370,25 @@ def test_what_is_held_is_listed_with_its_reason(db, catalogue):
     assert "Sold out" in report and "An AI probably made" in report and "drawing" in report
 
 
+def test_a_picture_of_a_room_is_held_before_anything_is_cut_out(db, catalogue):
+    room = catalogue("Ana Table", "side_table", 100, score=99, scores={"plain": 0.1}, cutout_path=None)
+    good = catalogue("Bea Table", "side_table", 100, score=60, cutout_path=None)
+    choice, ids = picked(db, offer(("Tables", 1, [room, good], None)))
+    assert ids == [good] and choice.kinds["thin-legged table"] is None  # nothing says that it has thin legs
+
+
+def test_an_office_environment_is_not_iron(db, catalogue):
+    table = catalogue("Ana Table", "side_table", 100)
+    with db.begin() as conn:
+        conn.execute(text("UPDATE public.products SET description = 'For the office environment'"))
+    choice, _ = picked(db, offer(("Tables", 1, [table], None)))
+    assert choice.kinds["glass or metal table"] is None
+    with db.begin() as conn:
+        conn.execute(text("UPDATE public.products SET description = 'On an iron frame'"))
+    choice, _ = picked(db, offer(("Tables", 1, [table], None)))
+    assert choice.kinds["glass or metal table"].id == table or choice.kinds["thin-legged table"].id == table
+
+
 def test_what_a_person_saw_in_a_picture_keeps_the_product_out_and_is_in_the_report(db, catalogue):
     bed, other = catalogue("Ana Bed", "bed_single", 100, score=99), catalogue("Bea Bed", "bed_single", 100, score=60)
     seen = choose.read_left_out(f"# looked at today\n\n{bed} a side table is in the picture\n")

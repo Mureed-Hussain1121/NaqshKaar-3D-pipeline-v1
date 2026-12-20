@@ -7,6 +7,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from sqlalchemy.orm import Session
 
+from naqshkaar_dashboard import cutout
 from naqshkaar_dashboard.models import ProductPicture
 from naqshkaar_dashboard.services import flow, questions
 from naqshkaar_dashboard.storage import Storage
@@ -74,9 +75,8 @@ def _cell(page: Image.Image, draw: ImageDraw.ImageDraw, storage: Storage, f: flo
     picture: ProductPicture | None = next((q for q in f.pictures if q.chosen), None)
     for n, path in enumerate((picture.stored_path, picture.cutout_path) if picture else ()):
         if path and storage.exists(path):
-            with Image.open(storage.path(path)) as img:
-                img.load()
-                page.paste(_fit(img if img.mode in ("RGB", "RGBA") else img.convert("RGB")), (x + n * (PHOTO + 6), y))
+            img = cutout.open_picture(storage.path(path).read_bytes())  # transparent ones stay so, in every format
+            page.paste(_fit(img), (x + n * (PHOTO + 6), y))
     left, top = x + 2 * PHOTO + 18, y
     draw.text((left, top), f"{number}.  #{p['id']}", GREY, _font(18))
     top += 28
@@ -94,7 +94,8 @@ def _cell(page: Image.Image, draw: ImageDraw.ImageDraw, storage: Storage, f: flo
     kind = {"named": "AI picture", "probable": "probably AI"}.get(picture.ai_mark or "", "") if picture else ""
     if not kind and picture and (picture.scores or {}).get("plain", 1.0) < questions.PLAIN_ENOUGH:
         kind = "room scene"
-    for line in _wrap(draw, " ".join(filter(None, [kind, *f.problems(picture)])), _font(14), 155, 4):
+    by_hand = "Outline corrected by hand." if picture and (picture.cutout_meta or {}).get("edited_by") else ""
+    for line in _wrap(draw, " ".join(filter(None, [kind, by_hand, *f.problems(picture)])), _font(14), 155, 7):
         draw.text((left, top + 10), line, RED, _font(14))
         top += 17
 

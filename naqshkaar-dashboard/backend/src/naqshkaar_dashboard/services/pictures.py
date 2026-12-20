@@ -391,12 +391,11 @@ def problems(picture: ProductPicture | None, asked: Sequence[Question] = ()) -> 
         return ["No picture can be used."]
     if picture.error:
         return [picture.error]
-    if not picture.cutout_path:
-        return ["No cut-out yet."]
     waiting = [q.text for q in questions.open_ones(asked)]
     if picture.accepted_by:
         return waiting
-    found = waiting + [NOTE_TEXT[n["code"]] for n in picture.cutout_meta.get("notes", []) if n.get("look")]
+    found = [] if picture.cutout_path else ["No cut-out yet."]
+    found += waiting + [NOTE_TEXT[n["code"]] for n in picture.cutout_meta.get("notes", []) if n.get("look")]
     if (picture.scores or {}).get("drawing"):
         found.append("It looks like a drawing, not a photo.")
     if _measured(picture):
