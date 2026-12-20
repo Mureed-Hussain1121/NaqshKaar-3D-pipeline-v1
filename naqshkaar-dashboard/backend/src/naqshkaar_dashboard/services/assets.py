@@ -190,7 +190,7 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
     checks = Checks()
     asset.check_error = None
     asset.metrics = {}
-    asset.stretch_confirmed_by = None
+    asset.stretch_confirmed_by = asset.front_confirmed_by = None
 
     def finish(status: str, error: str | None = None) -> None:
         checks.add("visual_review", "pending", "Waiting for a person: approve or reject.")
@@ -438,16 +438,19 @@ def needs_stretch_look(asset: Asset) -> bool:
 
 
 def review(db: Session, asset: Asset, decision: str, note: str | None, reviewer: str, *,
-           reason: str | None = None, stretch_ok: bool = False) -> None:  # fmt: skip
+           reason: str | None = None, stretch_ok: bool = False, front_ok: bool = False) -> None:  # fmt: skip
     if decision == "approve":
         if asset.status not in REVIEWABLE:
             raise JobError(f"Only a checked model waiting for review can be approved; this one is {asset.status}", 409)
         if _dims_changed(db, asset):
             asset.status = "stale"
             raise JobError("The product's size changed after this model was checked. Check it again first.", 409)
+        if needs_stretch_look(asset) and not stretch_ok:
+            raise JobError("This model was stretched to fit. Compare both shapes and confirm that first.", 409)
+        if not front_ok:
+            raise JobError("Confirm first that its front faces the “front” label: its size cannot tell.", 409)
+        asset.front_confirmed_by = reviewer
         if needs_stretch_look(asset):
-            if not stretch_ok:
-                raise JobError("This model was stretched to fit. Compare both shapes and confirm that first.", 409)
             asset.stretch_confirmed_by = reviewer
         asset.status, asset.reject_reason = "approved", None
     elif decision == "reject":

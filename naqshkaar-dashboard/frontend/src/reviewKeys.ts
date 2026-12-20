@@ -1,6 +1,6 @@
 // The Review page's keyboard, as one pure function, so it can be tested without a browser.
 export type ReviewAction =
-  | { do: "approve" | "confirmStretch" | "rejectMenu" | "turn" | "turnAround" | "regenerate" | "compare" | "box" | "photo" | "cutout" | "help" | "close" }
+  | { do: "approve" | "front" | "confirmStretch" | "rejectMenu" | "turn" | "turnAround" | "regenerate" | "compare" | "box" | "photo" | "cutout" | "help" | "close" }
   | { do: "reason"; index: number }
   | { do: "next" | "previous" | "nextCandidate" | "previousCandidate" };
 
@@ -15,6 +15,7 @@ export interface KeyState {
 }
 
 export const KEYS: [string, string][] = [
+  ["F", "Its front faces the “front” label (needed before approving)"],
   ["A", "Approve (a stretched model is compared first, then Enter)"],
   ["R", "Reject, then 1 to 8 for the reason"],
   ["T / Y", "Turn 90° / turn around"],
@@ -29,7 +30,7 @@ export const KEYS: [string, string][] = [
 ];
 
 const PLAIN: Record<string, ReviewAction> = {
-  r: { do: "rejectMenu" }, t: { do: "turn" }, y: { do: "turnAround" }, g: { do: "regenerate" },
+  f: { do: "front" }, r: { do: "rejectMenu" }, t: { do: "turn" }, y: { do: "turnAround" }, g: { do: "regenerate" },
   s: { do: "compare" }, b: { do: "box" }, o: { do: "photo" }, e: { do: "cutout" }, "?": { do: "help" },
   j: { do: "next" }, k: { do: "previous" }, arrowright: { do: "nextCandidate" }, arrowleft: { do: "previousCandidate" },
 };

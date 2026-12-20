@@ -26,6 +26,7 @@ class Review(BaseModel):
     decision: str = Field(pattern="^(approve|reject)$")
     reason: str | None = Field(default=None, max_length=40)  # assets.REJECT_REASONS
     stretch_ok: bool = False  # the reviewer compared both shapes
+    front_ok: bool = False  # the reviewer saw its front at the front label
     note: str | None = Field(default=None, max_length=2000)
 
 
@@ -64,7 +65,8 @@ def get_asset(asset_id: uuid.UUID, db: Session = Depends(get_db), _: ApiKey = De
 def review(asset_id: uuid.UUID, body: Review, db: Session = Depends(get_db), key: ApiKey = Depends(require_admin)):
     asset = _asset(db, asset_id)
     _run(db, lambda: assets.review(
-        db, asset, body.decision, body.note, key.name, reason=body.reason, stretch_ok=body.stretch_ok
+        db, asset, body.decision, body.note, key.name, reason=body.reason, stretch_ok=body.stretch_ok,
+        front_ok=body.front_ok,
     ))
     return serializers.asset(asset)
 

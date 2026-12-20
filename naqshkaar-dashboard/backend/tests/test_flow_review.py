@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from helpers import claim
 from naqshkaar_dashboard import birefnet, cli, flat, main, quality, webmodel
 from naqshkaar_dashboard.db import get_engine
-from naqshkaar_dashboard.models import GenerationJob, ProductPicture
+from naqshkaar_dashboard.models import Asset, GenerationJob, ProductPicture
 from naqshkaar_dashboard.services import assets, flow, pictures
 from naqshkaar_dashboard.storage import get_storage
 from test_pictures import photo, shop  # noqa: F401 - a fixture
@@ -29,12 +29,36 @@ WRONG = (0.5, 1.0, 0.5)
 
 
 def review(client, A, asset_id, decision="approve", **body):
-    answer = client.post(f"/api/assets/{asset_id}/review", headers=A, json={"decision": decision, **body})
+    front = {"front_ok": True} if decision == "approve" else {}
+    answer = client.post(f"/api/assets/{asset_id}/review", headers=A, json={"decision": decision, **front, **body})
     assert answer.status_code == 200, answer.text
 
 
 def first_item(client, A):
     return client.get("/api/review", headers=A).json()["items"][0]
+
+
+# ---------------------------------------------------------------- front and back
+
+
+def test_nothing_is_approved_before_a_person_confirmed_its_front(client, A, W, shop, make_product):  # noqa: F811
+    product = make_product(width=100, depth=60, height=60, pictures=("plain.jpg",))
+    run(shop, product)
+    finish(client, W, (1.0, 0.6, 0.6))
+    asset_id = first_item(client, A)["candidates"][0]["id"]
+    url = f"/api/assets/{asset_id}/review"
+    for body in ({}, {"front_ok": False}):
+        refused = client.post(url, headers=A, json={"decision": "approve", **body})
+        assert refused.status_code == 409 and "front" in refused.json()["detail"]
+    with Session(get_engine()) as s:
+        assert s.get(Asset, asset_id).status == "in_review"
+    review(client, A, asset_id, front_ok=True)
+    assert client.get(f"/api/assets/{asset_id}", headers=A).json()["front_confirmed_by"] == "test admin"
+    # turned: it is checked again, and the question is asked again
+    client.post(f"/api/assets/{asset_id}/turn", headers=A, json={"degrees": 180})
+    assets.check_pending(get_engine(), get_storage())
+    after = client.get(f"/api/assets/{asset_id}", headers=A).json()
+    assert after["status"] == "in_review" and after["front_confirmed_by"] is None
 
 
 # ---------------------------------------------------------------- publishing again

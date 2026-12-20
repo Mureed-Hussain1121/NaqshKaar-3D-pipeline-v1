@@ -8,6 +8,10 @@ describe("actionFor", () => {
     expect(actionFor("a", idle)).toEqual({ do: "approve" });
     expect(actionFor("A", idle)).toEqual({ do: "approve" });
   });
+  it("confirms the front with its own key, not with the one that approves", () => {
+    expect(actionFor("f", idle)).toEqual({ do: "front" });
+    expect(actionFor("f", { ...idle, choosingReason: true })).toBeNull();
+  });
   it("never approves a stretched model before both shapes were shown", () => {
     const stretched = { ...idle, needsStretchLook: true };
     expect(actionFor("a", stretched)).toEqual({ do: "compare" });

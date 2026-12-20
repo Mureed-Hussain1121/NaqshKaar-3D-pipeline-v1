@@ -322,6 +322,9 @@ class Asset(Base):
     review_note: Mapped[str | None] = mapped_column(Text)
     reject_reason: Mapped[str | None] = mapped_column(Text)
     stretch_confirmed_by: Mapped[str | None] = mapped_column(Text)
+    front_confirmed_by: Mapped[str | None] = mapped_column(Text)  # its size cannot tell front from back
+    photo_match: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # photo_match.py: view, overlap, colours
+    paint: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # a colour correction a person accepted
     reviewed_by: Mapped[str | None] = mapped_column(Text)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _now()

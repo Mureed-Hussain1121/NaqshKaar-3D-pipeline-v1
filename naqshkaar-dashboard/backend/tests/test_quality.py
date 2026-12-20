@@ -221,6 +221,24 @@ class TestRealTool:
                 assert at["componentType"] == 5126 and not at.get("normalized") and len(at["min"]) == 3  # float
         assert all("matrix" not in n and "scale" not in n for n in out["nodes"])  # metres in the vertices themselves
 
+    @pytest.mark.parametrize(("extents", "person"), [((2.1, 0.8, 0.95), 0), ((0.95, 0.8, 2.1), 0), ((2.1, 0.8, 0.95), 180)])
+    def test_the_fitted_and_the_light_file_have_the_listed_size_whichever_way_it_lay(self, extents, person):
+        """The app reads both from the same numbers (`read_glb`): within 5 mm or 1 %."""
+        box = trimesh.creation.box(extents=extents)
+        box.apply_translation((3, 1, -2))
+        source = trimesh.Scene(box).export(file_type="glb")
+        size = {"width": 2.0, "depth": 0.9, "height": 0.8}
+        auto = mesh.best_quarter_turn(*box_of(source), **size)
+        assert auto == (90 if extents[0] < extents[2] else 0)
+        gltf, binary = mesh.read_glb(source)
+        fitted = mesh.write_glb(mesh.wrap_scene(gltf, mesh.plan_fit(*box_of(source), **size, yaw_deg=auto + person).matrix), binary)
+        light, _ = webmodel.build(fitted)
+        for data in (fitted, webmodel.decode(light)):
+            low, high = box_of(data)
+            for measured, listed in zip(high - low, (2.0, 0.8, 0.9), strict=True):
+                assert abs(measured - listed) <= mesh.tolerance_m(listed)
+            assert low[1] == pytest.approx(0, abs=0.005) and (low + high)[[0, 2]] == pytest.approx([0, 0], abs=0.005)
+
     def test_the_light_file_keeps_the_weave_of_a_fabric(self, monkeypatch):
         source = trimesh.Scene(fabric()).export(file_type="glb")
         _, info = webmodel.build(source)

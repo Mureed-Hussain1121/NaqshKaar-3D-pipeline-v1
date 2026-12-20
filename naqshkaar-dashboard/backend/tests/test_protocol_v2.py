@@ -173,7 +173,7 @@ def test_a_stretch_between_the_limits_needs_the_reviewer_to_compare_both_shapes(
     url = f"/api/assets/{stretched['id']}/review"
     refused = client.post(url, headers=A, json={"decision": "approve"})
     assert refused.status_code == 409 and "Compare both shapes" in refused.json()["detail"]
-    assert client.post(url, headers=A, json={"decision": "approve", "stretch_ok": True}).json()["status"] == "approved"
+    assert client.post(url, headers=A, json={"decision": "approve", "stretch_ok": True, "front_ok": True}).json()["status"] == "approved"
     with Session(get_engine()) as s:
         assert s.get(Asset, stretched["id"]).stretch_confirmed_by == "test admin"
 
@@ -224,7 +224,8 @@ def test_every_stage_is_shown_with_what_blocks_it_and_who_is_next(client, A, W, 
     finish(client, W, GOOD, GOOD)
     assert (step(product).stage, step(product).action) == ("generated", "Review it")
     [item] = client.get("/api/review", headers=A).json()["items"]
-    client.post(f"/api/assets/{item['candidates'][0]['id']}/review", headers=A, json={"decision": "approve"})
+    client.post(f"/api/assets/{item['candidates'][0]['id']}/review", headers=A,
+                json={"decision": "approve", "front_ok": True})
     assert (step(product).stage, step(product).action) == ("reviewed", "Publish it")
     body = client.get("/api/flow", headers=A).json()
     assert {s["code"]: s["here"] for s in body["stages"]}["reviewed"] == 1 and body["items"][0]["who"] == "person"
@@ -259,7 +260,8 @@ def test_running_again_repeats_nothing_and_loses_nothing(client, A, W, db, shop,
     assert (again.pictures, again.cutouts, again.queued, again.problems) == (0, 0, 0, [])
     finish(client, W, GOOD, GOOD)
     [item] = client.get("/api/review", headers=A).json()["items"]
-    client.post(f"/api/assets/{item['candidates'][0]['id']}/review", headers=A, json={"decision": "approve"})
+    client.post(f"/api/assets/{item['candidates'][0]['id']}/review", headers=A,
+                json={"decision": "approve", "front_ok": True})
     with db.begin() as conn:  # a new price and sold out: no new model
         conn.execute(text("UPDATE public.products SET price = 900, in_stock = true"))
     done = run(shop, product, remover)

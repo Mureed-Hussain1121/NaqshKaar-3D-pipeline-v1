@@ -1,6 +1,6 @@
 // One page to review models quickly: photo, cut-out, the model in the app's light with its size box, every candidate,
 // and one key for each decision. Products that only need a look at their cut-out come after the finished models.
-import { Alert, Anchor, Badge, Button, Group, List, Modal, Paper, SegmentedControl, Skeleton, Stack, Text, Textarea, Title, Tooltip } from "@mantine/core";
+import { Alert, Anchor, Badge, Button, Checkbox, Group, List, Modal, Paper, SegmentedControl, Skeleton, Stack, Text, Textarea, Title, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -16,7 +16,7 @@ import type { Asset, Check, ReviewItem, SetAnswer } from "../types";
 
 const APPROVING_MEANS = [
   "It is this product, and nothing else was built in (no plant, rug, wall or cushion)",
-  "It stands upright and its front faces the pink “front” label",
+  "It stands upright",
   "Shape, colours and surface look like the photo",
 ];
 // A set's picture shows every piece, its size only the main one: "it is good" does not say which of the two is meant.
@@ -77,6 +77,7 @@ export default function ReviewPage() {
   const [candidateId, setCandidateId] = useState<string | null>(null);
   const [left, setLeft] = useState<{ id: number; at: number } | null>(null);
   const [compare, setCompare] = useState(false);
+  const [frontOf, setFrontOf] = useState<string | null>(null);
   const [box, setBox] = useState(true);
   const [side, setSide] = useState<"photo" | "cutout">("cutout");
   const [rejecting, setRejecting] = useState(false);
@@ -145,8 +146,17 @@ export default function ReviewPage() {
   });
 
   const canApprove = asset?.status === "in_review";
-  const approve = (stretchOk: boolean) =>
-    asset && canApprove && act.mutate({ run: () => api.review(asset.id, "approve", { stretch_ok: stretchOk }), done: "Approved", leave: true });
+  // confirmed for this model as it stands now: turning or checking it again asks anew
+  const standing = asset ? `${asset.id} ${asset.checked_at}` : null;
+  const frontOk = standing !== null && frontOf === standing;
+  const approve = (stretchOk: boolean) => {
+    if (!asset || !canApprove) return;
+    if (!frontOk) {
+      notifications.show({ color: "orange", message: "Does its front face the pink “front” label? Confirm that first (F), or turn it (T, Y)." });
+      return;
+    }
+    act.mutate({ run: () => api.review(asset.id, "approve", { stretch_ok: stretchOk, front_ok: true }), done: "Approved", leave: true });
+  };
   const reject = (reason: string) => {
     if (!asset || !item) return;
     // the other candidates of this try stay: the next best one is shown
@@ -171,6 +181,7 @@ export default function ReviewPage() {
     e.preventDefault();
     switch (action.do) {
       case "approve": approve(false); break;
+      case "front": if (canApprove) setFrontOf(frontOk ? null : standing); break;
       case "confirmStretch": approve(true); break;
       case "rejectMenu": if (asset) setRejecting(true); break;
       case "reason": if (reasons[action.index]) reject(reasons[action.index][0]); break;
@@ -319,8 +330,12 @@ export default function ReviewPage() {
               {asset.needs_stretch_look && canApprove && !compare && (
                 <Button color="orange" variant="light" onClick={() => setCompare(true)}>Compare both shapes first</Button>
               )}
+              {canApprove && (
+                <Checkbox label="Its front faces the pink “front” label" description="Size alone cannot tell the front from the back. Wrong way round: turn it."
+                  checked={frontOk} onChange={(e) => setFrontOf(e.currentTarget.checked ? standing : null)} />
+              )}
               {canApprove && (!asset.needs_stretch_look || compare) && (
-                <Button color="teal" size="md" leftSection={<IconCheck size={18} aria-hidden />} loading={act.isPending}
+                <Button color="teal" size="md" leftSection={<IconCheck size={18} aria-hidden />} loading={act.isPending} disabled={!frontOk}
                   onClick={() => approve(asset.needs_stretch_look)}>
                   {asset.needs_stretch_look ? "The stretch is fine: approve" : "Approve"}
                 </Button>

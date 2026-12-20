@@ -41,7 +41,7 @@ def checked_model(client, A, W, product, extents=(1.0, 0.6, 0.6)) -> str:
 
 def approved_model(client, A, W, product) -> str:
     asset_id = checked_model(client, A, W, product)
-    response = client.post(f"/api/assets/{asset_id}/review", headers=A, json={"decision": "approve"})
+    response = client.post(f"/api/assets/{asset_id}/review", headers=A, json={"decision": "approve", "front_ok": True})
     assert response.status_code == 200, response.text
     return asset_id
 
@@ -73,7 +73,7 @@ def test_approving_marks_the_product_verified_for_the_3d_side_and_rejecting_undo
 
 def test_only_a_model_waiting_for_review_can_be_approved(client, A, W, make_product):
     asset_id = checked_model(client, A, W, make_product(width=200, depth=90, height=85), extents=(0.5, 1.0, 0.5))
-    response = client.post(f"/api/assets/{asset_id}/review", headers=A, json={"decision": "approve"})
+    response = client.post(f"/api/assets/{asset_id}/review", headers=A, json={"decision": "approve", "front_ok": True})
     assert response.status_code == 409 and "needs_correction" in response.json()["detail"]
 
 
@@ -82,7 +82,7 @@ def test_a_size_change_after_the_check_makes_the_model_stale(client, A, W, make_
     asset_id = checked_model(client, A, W, product)
     with db.begin() as conn:
         conn.execute(text("UPDATE public.products SET width_cm = 125 WHERE id = :i"), {"i": product["id"]})
-    response = client.post(f"/api/assets/{asset_id}/review", headers=A, json={"decision": "approve"})
+    response = client.post(f"/api/assets/{asset_id}/review", headers=A, json={"decision": "approve", "front_ok": True})
     assert response.status_code == 409 and "Check it again" in response.json()["detail"]
     assert client.get(f"/api/assets/{asset_id}", headers=A).json()["status"] == "stale"
     client.post(f"/api/assets/{asset_id}/check-again", headers=A)

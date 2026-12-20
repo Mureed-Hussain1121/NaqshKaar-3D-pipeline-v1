@@ -125,6 +125,7 @@ def asset(a: Asset) -> dict[str, Any]:
         "needs_stretch_look": any(
             c["code"] == "scale_distortion" and c["outcome"] == "warn" for c in a.checks or []
         ),
+        "front_confirmed_by": a.front_confirmed_by,
         "reject_reason": a.reject_reason,
         "fitted": bool(a.fit_path),
         "checks": a.checks or [],

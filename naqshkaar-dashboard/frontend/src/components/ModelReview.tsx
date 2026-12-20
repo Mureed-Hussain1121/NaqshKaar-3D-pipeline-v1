@@ -14,11 +14,12 @@ import { IconAlertTriangle, IconCheck, IconDownload, IconRotateClockwise, IconX 
 import type { Asset, Check } from "../types";
 import ModelViewer from "./LazyModelViewer";
 
+const FRONT = "Its front faces the pink “front” label";
 const LOOK_FOR = [
   "It is this product (not a different item)",
   "Nothing extra was built in: no wall, floor, rug, plant or cushion that is not part of it",
   "It stands the right way up",
-  "Its front faces the pink “front” label",
+  FRONT,
   "Its shape and proportions look right",
 ];
 
@@ -162,7 +163,7 @@ export default function ModelReview({ asset, productId }: { asset: Asset; produc
           )}
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setApproving(false)}>Cancel</Button>
-            <Button color="teal" disabled={!ticked.every(Boolean) || (asset.needs_stretch_look && !stretchOk)} loading={act.isPending} onClick={() => act.mutate(() => api.review(asset.id, "approve", { stretch_ok: stretchOk }))}>
+            <Button color="teal" disabled={!ticked.every(Boolean) || (asset.needs_stretch_look && !stretchOk)} loading={act.isPending} onClick={() => act.mutate(() => api.review(asset.id, "approve", { stretch_ok: stretchOk, front_ok: ticked[LOOK_FOR.indexOf(FRONT)] }))}>
               Approve
             </Button>
           </Group>

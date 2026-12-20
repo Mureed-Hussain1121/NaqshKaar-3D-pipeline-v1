@@ -102,6 +102,7 @@ export interface Asset {
     loose?: { share: number; count: number };
   };
   needs_stretch_look: boolean;
+  front_confirmed_by: string | null;
   reject_reason: string | null;
   created_at: string;
 }
