@@ -112,6 +112,16 @@ def test_a_photo_that_is_only_darker_offers_nothing():
     assert not paint.offered(compare(chair(), chair(), shade))
 
 
+def test_a_white_sofa_in_a_warm_room_stays_white():
+    def lamp(photo):
+        data = np.asarray(photo).copy()
+        data[..., :3] = (data[..., :3] * (1.0, 0.94, 0.86)).astype(np.uint8)
+        return Image.fromarray(data, "RGBA")
+
+    white = (225, 224, 222)
+    assert not paint.offered(compare(chair(fabric=white, legs=white), chair(fabric=white, legs=white), lamp))
+
+
 def test_a_correction_is_limited():
     areas = compare(chair(fabric=(8, 8, 8)), chair(fabric=(230, 225, 220)))
     fabric = next(a for a in areas if near(a, (8, 8, 8)))

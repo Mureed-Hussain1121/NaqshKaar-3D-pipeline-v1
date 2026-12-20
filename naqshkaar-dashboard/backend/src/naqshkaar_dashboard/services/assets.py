@@ -10,6 +10,7 @@ A failed REQUIRED check means needs_correction: such a model can never be approv
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 from datetime import timedelta
@@ -201,7 +202,11 @@ def _photo_comparison(checks: Checks, db: Session, storage: Storage, asset: Asse
         return
     good = match.overlap >= s.paint_match_min and match.elsewhere is None
     areas = asset.paint["areas"] if asset.paint else paint.compare(surface, photo, match) if good else []
-    found = {**match.as_json(), "areas": areas, "offered": not asset.paint and paint.offered(areas), "pictures": 2}
+    offered = not asset.paint and paint.offered(areas)
+    if offered:  # only what brings the whole model closer to the photo
+        after = dataclasses.replace(surface, colour=paint.corrected(surface.colour, areas))
+        offered = quality.colour_difference(after, photo) < quality.colour_difference(surface, photo)
+    found = {**match.as_json(), "areas": areas, "offered": offered, "pictures": 2}
 
     side = 480
     dense = quality.sample(scene, 400_000)

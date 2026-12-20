@@ -33,6 +33,7 @@ MOST_COLOUR = 18.0  # a and b together
 WORTH_IT = 4.0  # a smaller difference is not offered: nobody would see it
 UNSURE = 11.0  # spread of the photo's hue inside one area above which nothing is offered
 SHADE = 0.75  # a photo that shows this share of the paint's lightness, or more, is explained by its light alone
+NEUTRAL, TINTED = 8.0, 14.0  # chroma: paint below the first is white, grey or black; a photo below the second only tints it
 MOSTLY = 0.55  # this share of an area's pixels in the photo has to be one colour, light and shade apart
 LOOKS = 220  # the photo's longer side while comparing
 
@@ -106,6 +107,8 @@ def compare(surface: Surface, cutout_rgba: Image.Image, match: Match) -> list[di
         dimmed = typical[0] / max(middle[0], 1.0)
         if SHADE <= dimmed < 1:  # a white sofa is never quite white in a photo: shade dims light and colour alike
             shift = np.array([0.0, *(typical[1:] / dimmed - middle[1:])])
+        if np.linalg.norm(middle[1:]) < NEUTRAL and np.linalg.norm(typical[1:]) < TINTED:
+            shift[1:] = 0.0  # white, grey or black in a warm room: the lamp's colour, not the cloth's
         if np.linalg.norm(shift * (0.5, 1, 1)) < WORTH_IT:
             about["why_not"] = "The same already."
             continue
