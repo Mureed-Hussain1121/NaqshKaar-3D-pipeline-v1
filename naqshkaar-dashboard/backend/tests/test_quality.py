@@ -10,7 +10,7 @@ import trimesh
 from PIL import Image, ImageDraw
 
 from naqshkaar_dashboard import flat, mesh, quality, webmodel
-from naqshkaar_dashboard.config import BACKEND_ROOT, Settings
+from naqshkaar_dashboard.config import BACKEND_ROOT, Settings, get_settings
 
 needs_node = [
     pytest.mark.node,
@@ -191,6 +191,17 @@ def detailed(n=6):
     return trimesh.Scene(ball).export(file_type="glb")
 
 
+def fabric(size=1024):
+    """A box in a fine, quiet weave, like the jute and linen of the stores' sofas."""
+    y, x = np.mgrid[:size, :size]
+    weave = 5 * np.sin(x * 2.1) * np.cos(y * 1.9) + np.random.default_rng(0).normal(0, 2, (size, size))
+    box = part((1.2, 0.7, 0.7))
+    box.visual.material.baseColorTexture = Image.fromarray(
+        np.clip(np.array([150, 120, 100]) + weave[..., None], 0, 255).astype(np.uint8)
+    )
+    return box
+
+
 class TestRealTool:
     pytestmark = needs_node
 
@@ -209,6 +220,22 @@ class TestRealTool:
                 at = out["accessors"][p["attributes"]["POSITION"]]
                 assert at["componentType"] == 5126 and not at.get("normalized") and len(at["min"]) == 3  # float
         assert all("matrix" not in n and "scale" not in n for n in out["nodes"])  # metres in the vertices themselves
+
+    def test_the_light_file_keeps_the_weave_of_a_fabric(self, monkeypatch):
+        source = trimesh.Scene(fabric()).export(file_type="glb")
+        _, info = webmodel.build(source)
+        assert info["detail_kept"] >= get_settings().web_detail_min
+        monkeypatch.setattr(get_settings(), "web_quality", 88)  # as it was: the weave was gone
+        _, before = webmodel.build(source)
+        assert before["detail_kept"] < get_settings().web_detail_min
+
+    def test_a_plain_surface_has_no_detail_to_lose_and_metal_is_kept_smaller(self):
+        box = fabric(size=2048)
+        box.visual.material.metallicRoughnessTexture = box.visual.material.baseColorTexture
+        soft = np.full((2048, 2048, 3), (120, 110, 100), np.uint8) + np.linspace(0, 30, 2048).astype(np.uint8)[:, None, None]
+        box.visual.material.baseColorTexture = Image.fromarray(soft)
+        _, info = webmodel.build(trimesh.Scene(box).export(file_type="glb"))
+        assert info["detail_kept"] == 1 and sorted(t["size"][0] for t in info["textures"]) == [1024, 2048]
 
     def test_a_compressed_model_can_be_unpacked_and_measured(self):
         light, info = webmodel.build(trimesh.Scene(part((1, 2, 3))).export(file_type="glb"))

@@ -46,6 +46,7 @@ CHECK_LABELS = {
     "colour_match": "Colours match the photo",
     "texture": "Texture is sharp",
     "web_file": "Light file for the app",
+    "web_detail": "Fabric and grain kept in the light file",
     "triangle_budget": "Light enough for a browser",
     "file_size": "File size",
     "visual_review": "Checked by a person",
@@ -336,6 +337,12 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
     asset.web_size_bytes, asset.web_triangles = len(light), int(info["triangles"])
     asset.metrics = {**asset.metrics, "web_made_by": made_by, "web_sha256": hashlib.sha256(light).hexdigest()}
     checks.add("web_file", "pass", "Made, and it opens at the right size.")
+
+    kept = info.get("detail_kept")
+    if kept is not None:  # None: the model has no colour texture
+        asset.metrics = {**asset.metrics, "detail_kept": kept}
+        checks.add("web_detail", "pass" if kept >= settings.web_detail_min else "warn",
+                   f"{kept:.0%} of the fine detail" + ("" if kept >= settings.web_detail_min else ": fabric will look flat."), kept)  # fmt: skip
 
     heavy = asset.web_triangles > settings.web_triangles_max
     checks.add("triangle_budget", "warn" if heavy else "pass",

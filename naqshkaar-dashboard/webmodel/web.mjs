@@ -1,9 +1,10 @@
 // The light file the app loads, from a fitted master GLB.
 //
-//   node web.mjs web    IN OUT [--triangles 90000] [--texture 2048] [--quality 88]
+//   node web.mjs web    IN OUT [--triangles 90000] [--texture 2048] [--surface 1024] [--quality 98] [--uvbits 12]
 //   node web.mjs decode IN OUT       the same model without compression, so Python can measure it
 //
-// Prints one JSON line: triangles, size, the box and the textures of the file it wrote, read back from disk.
+// Prints one JSON line: triangles, size, the box, the textures and how much fine detail the colour kept, of the file it
+// wrote, read back from disk.
 //
 // The app's server reads a model's size from the POSITION accessors, so they stay plain floats in metres: every node
 // transform is applied to the vertices, and neither meshopt nor KHR_mesh_quantization is used. Draco compresses the
@@ -17,6 +18,9 @@ import { dedup, dequantize, flatten, listTextureSlots, prune, simplify, transfor
 import draco3d from 'draco3dgltf';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
+
+const DETAIL = 0.9; // the share of the colour's fine detail the light file must keep
+const LARGEST_COLOUR = 4 * 1024 ** 2; // bytes: a colour texture never grows beyond this to keep more
 
 async function makeIO() {
   return new NodeIO()
@@ -64,7 +68,7 @@ async function bake(doc) {
   }
 }
 
-async function makeLight(doc, { triangles, texture, quality }) {
+async function makeLight(doc, { triangles, texture, surface, quality, uvbits }) {
   await MeshoptSimplifier.ready;
   await doc.transform(dequantize(), dedup());
   await bake(doc);
@@ -75,31 +79,91 @@ async function makeLight(doc, { triangles, texture, quality }) {
     if (now <= triangles * 1.1) break;
     await doc.transform(simplify({ simplifier: MeshoptSimplifier, ratio: triangles / now, error }));
   }
-  await lightTextures(doc, texture, quality);
+  const detail = await lightTextures(doc, texture, surface, quality);
   await doc.transform(prune());
   doc.createExtension(EXTTextureWebP).setRequired(true);
   doc.createExtension(KHRDracoMeshCompression).setRequired(true).setEncoderOptions({
     method: KHRDracoMeshCompression.EncoderMethod.EDGEBREAKER,
     encodeSpeed: 3,
     decodeSpeed: 5,
-    quantizationBits: { POSITION: 14, NORMAL: 10, COLOR: 8, TEX_COORD: 12, GENERIC: 12 },
+    quantizationBits: { POSITION: 14, NORMAL: 10, COLOR: 8, TEX_COORD: uvbits, GENERIC: 12 },
     quantizationVolume: 'scene',
   });
+  return detail;
 }
 
-/** WebP, at most `side` pixels. One after another, to keep the memory low. */
-async function lightTextures(doc, side, quality) {
+/** The fine detail of a picture: how far each pixel is from the mean of its four neighbours. */
+async function fineDetail(picture) {
+  const { data, info } = await picture.removeAlpha().toColourspace('srgb').raw().toBuffer({ resolveWithObject: true });
+  const { width: w, height: h } = info;
+  const grey = new Float32Array(w * h);
+  for (let i = 0; i < grey.length; i++) grey[i] = 0.299 * data[3 * i] + 0.587 * data[3 * i + 1] + 0.114 * data[3 * i + 2];
+  const out = new Float32Array(w * h);
+  for (let y = 1; y < h - 1; y++)
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      out[i] = 4 * grey[i] - grey[i - 1] - grey[i + 1] - grey[i - w] - grey[i + w];
+    }
+  return out;
+}
+
+/**
+ * The share of `before`'s fine detail that `after` still has, 0 to 1. The smaller of two numbers: how strong the detail
+ * is now, and how much of it is the old detail. Compression noise is as strong as a weave, but it is not the weave.
+ */
+export function detailKept(before, after) {
+  let was = 0, is = 0, same = 0, square = 0; // prettier-ignore
+  for (let i = 0; i < before.length; i++) {
+    was += Math.abs(before[i]);
+    is += Math.abs(after[i]);
+    same += before[i] * after[i];
+    square += before[i] * before[i];
+  }
+  if (was / before.length < 0.25) return 1; // a plain surface: nothing to lose
+  return Math.max(0, Math.min(1, is / was, same / square));
+}
+
+/**
+ * WebP, at most `side` pixels, `surface` for metal and roughness, where nobody sees the difference. The colour keeps at
+ * least DETAIL of its fine detail: fabric is what suffers first, so a texture that loses more is compressed less. One
+ * after another, to keep the memory low. Returns the smallest share of detail a colour texture kept, or null.
+ */
+async function lightTextures(doc, side, surface, quality) {
+  let least = null;
   for (const t of doc.getRoot().listTextures()) {
+    const slots = listTextureSlots(t);
+    const isColour = slots.includes('baseColorTexture');
+    const most = !isColour && slots.length && slots.every((s) => s === 'metallicRoughnessTexture' || s === 'occlusionTexture') ? surface : side;
     const size = t.getSize();
-    if (t.getMimeType() === 'image/webp' && size && Math.max(...size) <= side) continue; // never compressed twice
-    const isNormal = listTextureSlots(t).includes('normalTexture');
-    const image = await sharp(t.getImage())
-      .resize(side, side, { fit: 'inside', withoutEnlargement: true })
-      .webp({ quality: isNormal ? Math.max(quality, 92) : quality, smartSubsample: true, effort: 4 })
-      .toBuffer();
+    if (t.getMimeType() === 'image/webp' && size && Math.max(...size) <= most) {
+      if (isColour) least = Math.min(least ?? 1, 1); // never compressed twice: as it came
+      continue;
+    }
+    const raw = await sharp(t.getImage())
+      .resize(most, most, { fit: 'inside', withoutEnlargement: true })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const open = () => sharp(raw.data, { raw: raw.info });
+    const encode = (options) => open().webp({ smartSubsample: true, effort: 4, ...options }).toBuffer();
+    const first = slots.includes('normalTexture') ? Math.max(quality, 92) : quality;
+    let image = await encode({ quality: first });
+    if (isColour) {
+      const before = await fineDetail(open());
+      let kept = detailKept(before, await fineDetail(sharp(image)));
+      // Very dark or very quiet fabric is lost in WebP's own rounding, whatever its quality: only these keep it.
+      for (const options of [{ nearLossless: true, quality: 60 }, { nearLossless: true, quality: 80 }, { lossless: true }]) {
+        if (kept >= DETAIL || first < 98) break; // an asked-for lower quality is kept, and reported as it is
+        const other = await encode(options);
+        if (other.length > LARGEST_COLOUR) break;
+        const now = detailKept(before, await fineDetail(sharp(other)));
+        if (now > kept) [image, kept] = [other, now];
+      }
+      least = Math.min(least ?? 1, kept);
+    }
     t.setImage(new Uint8Array(image)).setMimeType('image/webp');
     if (t.getURI()) t.setURI('');
   }
+  return least;
 }
 
 function dropExtension(doc, type) {
@@ -119,7 +183,9 @@ export async function run(mode, source, target, options = {}) {
   const io = await makeIO();
   const doc = await io.readBinary(new Uint8Array(readFileSync(source)));
   const before = triangleCount(doc);
-  if (mode === 'web') await makeLight(doc, { triangles: 90000, texture: 2048, quality: 88, ...options });
+  let detail = null;
+  if (mode === 'web')
+    detail = await makeLight(doc, { triangles: 90000, texture: 2048, surface: 1024, quality: 98, uvbits: 12, ...options });
   else if (mode === 'decode') await makePlain(doc);
   else throw new Error(`unknown mode ${mode}`);
   writeFileSync(target, await io.writeBinary(doc));
@@ -133,6 +199,7 @@ export async function run(mode, source, target, options = {}) {
     bytes: statSync(target).size,
     min,
     max,
+    detail_kept: detail === null ? null : Math.round(detail * 1000) / 1000,
     textures: back.getRoot().listTextures().map((t) => ({ slot: t.getName() || null, type: t.getMimeType(), size: t.getSize() })),
     extensions: back.getRoot().listExtensionsUsed().map((e) => e.extensionName),
   };

@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     web_triangles: int = 90_000  # between 60,000 and 100,000
     web_triangles_max: int = 100_000
     web_texture_px: int = 2048
+    web_surface_px: int = 1024  # metal and roughness: nobody sees the difference, a phone's memory does
+    web_quality: int = 98  # WebP; 88 kept only 42 % of a sofa's weave
+    web_detail_min: float = 0.9  # share of the colour's fine detail the light file must keep
     web_warn_mb: float = 6.0  # the aim is about 5 MB
     web_fail_mb: float = 15.0  # the app refuses anything larger
 

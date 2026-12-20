@@ -29,9 +29,11 @@ def missing() -> str | None:
 
 
 def build(data: bytes) -> tuple[bytes, dict[str, Any]]:
-    """The fitted model made light. Also what was measured on the written file: triangles, bytes, min, max, textures."""
+    """The fitted model made light. Also what was measured on the written file: triangles, bytes, min, max, textures, and
+    the share of the colour's fine detail that was kept."""
     s = get_settings()
-    return _run("web", data, "--triangles", s.web_triangles, "--texture", s.web_texture_px)
+    return _run("web", data, "--triangles", s.web_triangles, "--texture", s.web_texture_px, "--surface", s.web_surface_px,
+                "--quality", s.web_quality)  # fmt: skip
 
 
 def decode(data: bytes) -> bytes:

@@ -164,6 +164,7 @@ When a worker uploads a model, the dashboard checks it within a few seconds:
    compared both shapes; only metal looks like metal (a fabric marked as metal is put right); no loose pieces or built-in floor;
    colours like the photo's; a sharp texture; self-contained; opens again.
 3. Make the **light file** the app loads (`webmodel/`): 60k to 100k triangles, 2K WebP, Draco, about 1 to 5 MB, never over 15 MB.
+   It must keep at least 90 % of the colour's fine detail (fabric, wood grain); metal and roughness are 1K.
    Its vertices are in metres with plain float bounds, because the app's server reads the size from them.
 4. A model that passes waits **for your review** (Generate 3D page or the product dialog). Approving asks
    you to confirm what the checks cannot see: the right product, nothing extra built in (walls, rugs),
