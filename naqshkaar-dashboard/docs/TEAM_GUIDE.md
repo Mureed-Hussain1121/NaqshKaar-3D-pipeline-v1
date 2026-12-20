@@ -75,7 +75,17 @@ An AI picture is never the published photo either while the store has a real one
 
 It is this product; nothing extra was built in (plant, rug, wall, cushion); it stands upright and faces the pink "front"; shape,
 colours and surface look like the photo. When a model was stretched between 8 % and 15 %, the page shows both shapes side by side
-first. More than 15 % is never accepted: another candidate, then another picture is tried, and then you are asked to check the size.
+first. Before you can approve, confirm that its front faces the label (`F`): the size alone cannot tell front from back.
+
+**Next to the photo.** The page shows the model from the angle the photo was taken from, and how much of the photo's outline it covers.
+Below 80 % look twice: often something else is in the cut-out (a plant, a lamp), or the shape is wrong. `V` turns the 3D view to that angle. The
+number only informs; it never approves.
+
+**Corrected colours.** When the outline fits well and the paint is clearly off, the page offers the model with its paint moved
+towards the photo: before and after, next to the photo. Press *Use the corrected colours* only if "after" is closer to the real
+product. The move is limited, the weave stays, and it can be taken back. Nothing is changed without that press.
+
+More than 15 % stretch is never accepted: another candidate, then another picture is tried, and then you are asked to check the size.
 
 A cushion or throw lying **on** the product cannot be removed from a photo. Choose another picture, or reject.
 

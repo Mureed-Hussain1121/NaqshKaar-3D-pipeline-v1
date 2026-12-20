@@ -35,6 +35,22 @@ same machine from generating at once.
 The first job of each engine downloads its weights from Hugging Face (several GB). Set `HF_HOME` to a disk
 with space. Gated models (Stable Fast 3D) need `huggingface-cli login` after accepting their terms.
 
+## TRELLIS.2 on a 16 GB card (version 2.1.0)
+
+Written for 16 GB of graphics memory and 16 GB of main memory, tested with a stand-in only: **not measured on a real card yet**.
+The order of the first day is in `naqshkaar-dashboard/docs/GPU_WORKER_SETUP.md`.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `pipeline_type` | `1024_cascade` | `512`, `1024`, `1024_cascade`, `1536_cascade`: only the networks that mode needs are read |
+| `rough_shapes` | 12 | quick first shapes; the ones that fit the listed size best are finished |
+| `ss_steps`, `shape_steps`, `tex_steps` | the model's own (12) | steps of the three stages; `*_guidance` likewise |
+| `texture_size`, `decimation_target` | 4096, 500000 | the master's texture and triangles |
+| `several_pictures` | off | `join`: up to four pictures of the product at once, an experiment |
+
+Each network goes from disk to the card and leaves after its stage. The worker stops with a message before memory runs out, and
+sends every setting, seed, score and the memory of each stage along with the model.
+
 ## Colab
 
 `colab/naqshkaar_worker_colab.ipynb`. Expose the studio API with a tunnel (`cloudflared tunnel --url http://localhost:8000`)

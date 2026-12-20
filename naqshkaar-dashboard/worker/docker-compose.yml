@@ -18,6 +18,7 @@ services:
       STUDIO_API_KEY: ${STUDIO_API_KEY:?set STUDIO_API_KEY in worker/.env}
       WORKER_ID: ${WORKER_ID:-gpu-trellis2}
       ENGINES: ${ENGINES:-trellis2}
+      HF_TOKEN: ${HF_TOKEN:-}
       TRELLIS2_MODEL: ${TRELLIS2_MODEL:-microsoft/TRELLIS.2-4B}
     volumes:
       # Model weights survive restarts. A new named volume starts as a copy of what the image already
