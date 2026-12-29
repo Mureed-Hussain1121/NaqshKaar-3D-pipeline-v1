@@ -184,6 +184,19 @@ export function formatBytes(n: number): string {
   return `${decimal.format(n / 1024 ** 2)} MB`;
 }
 
+/** "4 min", "1 h 10 min": how long something takes. */
+export function duration(seconds: number): string {
+  if (seconds < 90) return `${Math.max(1, Math.round(seconds))} s`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+/** 188.0 cm as people say it in feet: 6′ 2″. */
+export function feet(cm: number): string {
+  const inches = Math.round(cm / 2.54);
+  return inches < 12 ? `${inches}″` : `${Math.floor(inches / 12)}′${inches % 12 ? ` ${inches % 12}″` : ""}`;
+}
+
 export function relativeTime(iso: string | null, now: Date = new Date()): string {
   if (!iso) return "—";
   const seconds = Math.round((now.getTime() - new Date(iso).getTime()) / 1000);
@@ -225,11 +238,12 @@ export const ASSET_STATUS: Record<string, { label: string; color: string }> = {
 };
 
 export const PUBLISH_STATE: Record<string, { label: string; color: string }> = {
-  ready: { label: "Ready to publish", color: "teal" },
-  published: { label: "In Naqshkaar", color: "grape" },
-  update_ready: { label: "Newer model to publish", color: "blue" },
-  blocked: { label: "Cannot publish yet", color: "orange" },
-  published_blocked: { label: "In Naqshkaar, needs attention", color: "orange" },
+  ready: { label: "Not published", color: "teal" },
+  published: { label: "Live", color: "grape" },
+  update_ready: { label: "Live, newer here", color: "blue" },
+  hidden: { label: "Hidden", color: "gray" },
+  blocked: { label: "Held back", color: "orange" },
+  published_blocked: { label: "Live, needs attention", color: "orange" },
 };
 
 export const STAGE: Record<Stage, string> = {

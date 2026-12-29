@@ -37,6 +37,17 @@ export interface ProductSummary {
   is_active: boolean;
   primary_image_url: string | null;
   image_count: number;
+  retailer: string;
+  price_checked_at: string | null;
+  live: "live" | "hidden" | "none"; // in the app
+  edited: boolean;
+  version: number; // of what people changed: a save names the one it was made from
+  own: boolean; // added here by hand
+  selected: boolean; // on the working list
+  line_id: string | null;
+  variant_label: string | null;
+  components: Piece[] | null;
+  in_the_bin: boolean;
   status_3d: Status3D;
   latest_asset_id: string | null;
   model_status: string;
@@ -123,8 +134,15 @@ export interface Asset {
     texture_px?: number;
     sharpness?: number;
     loose?: { share: number; count: number };
+    web_colours?: { mean: number; p95: number; before: number[]; after: number[] };
+    web_made_by?: string;
   };
   needs_stretch_look: boolean;
+  shown_as_a_box: boolean; // stretched above x1.15: the app shows a box
+  notes: { code: string; label: string; message: string }[]; // what "Approve anyway?" shows
+  approved_with: { by: string; at: string; notes: { code: string; label: string; message: string }[]; exactly_this_product?: boolean } | null;
+  web_is_current: boolean;
+  uploaded_by: string | null;
   front_confirmed_by: string | null;
   photo_match: PhotoMatch | null;
   photo_picture_url: string | null; // photo | model | model with corrected colours, as one picture
@@ -158,12 +176,109 @@ export interface Job {
   started_at: string | null;
   heartbeat_at: string | null;
   finished_at: string | null;
+  protocol: number;
+  from_a_raw_photo: boolean;
+  candidates: number;
+  asset_ids: string[];
   params?: Record<string, unknown>;
   runtime_meta?: Record<string, unknown>;
   log?: string;
 }
 
+/** What came of asking for a model: a job, a model built here, or a task that removes the background first. */
+export interface Made { job_id: string | null; asset_id: string | null; task_id: number | null; message: string | null }
+
+export interface Task {
+  id: number;
+  kind: string;
+  title: string;
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  progress: number;
+  message: string | null;
+  error: string | null;
+  cancel_requested: boolean;
+  finished: number;
+  result: Record<string, unknown>;
+  problems: string[];
+  created_by: string | null;
+  created_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface HomeNeed { code: string; count: number; label: string; button: string; to: string }
+export interface HomeData {
+  needs: HomeNeed[];
+  in_the_app: number;
+  hidden: number;
+  gpu: { online: { id: string; gpu: string | null }[]; last_seen: string | null; waiting_jobs: number };
+  last_price_update: string | null;
+  working_list: { products: number; stages: { code: Stage; here: number }[] };
+  tasks: Task[];
+  bin: number;
+}
+
+export interface HistoryItem {
+  id: number; at: string; who: string; what: string; words: string; product_id: number | null; ref: string | null;
+  title: string | null; before: unknown; after: unknown;
+}
+
+export interface BinItem {
+  kind: "product" | "model" | "picture" | "job"; ref: string; product_id: number; title: string; deleted_at: string;
+  deleted_by: string | null; goes_at: string; with_its_product: boolean;
+}
+
+export interface Filters {
+  held: { code: string; label: string; products: number }[];
+  stores: { slug: string; name: string; products: number }[];
+}
+
+export interface AppView extends PublishItem {
+  row: Record<string, unknown>;
+  live_row: Record<string, unknown> | null;
+  message: string;
+  picture_url: string | null;
+  buy_link: { shown: boolean; why: string };
+}
+
+export type Quality = "fast" | "normal" | "best";
+export interface DashboardSettings {
+  presets: Record<Quality, { label: string; params: Record<string, unknown> }>;
+  scraper_folder: string;
+  backup_folder: string;
+  prices_every_day: { on: boolean; at: string; stores: string[] };
+  several_pictures: "cycle" | "route";
+}
+export interface Key {
+  id: number; name: string; scope: "admin" | "worker"; prefix: string; created_at: string; last_used_at: string | null;
+  revoked_at: string | null; this_one: boolean;
+}
+export interface StorageUse {
+  kinds: { kind: string; label: string; files: number; bytes: number }[];
+  can_go: { code: string; label: string; files: number; bytes: number; some: string[] }[];
+}
+export interface HealthItem { code: string; label: string; ok: boolean | null; message: string }
+
+export interface Piece {
+  name: string; category: string; quantity: number;
+  width?: string; depth?: string; height?: string; size_source?: "store" | "person";
+}
+
+export type EditField =
+  | "title" | "description" | "price" | "in_stock" | "category" | "size" | "color" | "material" | "product_url" | "components";
+
+export interface Edits {
+  version: number;
+  own: boolean;
+  changed: Partial<Record<EditField, { by: string; at: string; store: unknown; store_then: unknown; store_changed: boolean }>>;
+  updated_by: string | null;
+  updated_at: string | null;
+  accepted_reasons: string[];
+  buy_link: { shown: boolean; why: string };
+}
+
 export interface ProductDetail extends ProductSummary {
+  edits: Edits;
   description: string | null;
   attributes: { spec?: Record<string, string>; [key: string]: unknown };
   images: ProductImage[];
@@ -207,11 +322,17 @@ export interface Category { slug: string; name: string; products: number }
 
 export interface Page<T> { total: number; items: T[] }
 
-export type PublishState = "ready" | "published" | "update_ready" | "blocked" | "published_blocked";
+export type PublishState = "ready" | "published" | "update_ready" | "blocked" | "published_blocked" | "hidden";
+export type LiveAction = "publish" | "again" | "refresh" | "hide" | "show" | "delete";
 
 export interface PublishItem {
   product_id: number;
   title: string;
+  retailer: string;
+  shown_as_a_box: boolean;
+  published_by: string | null;
+  supabase_id: string | null;
+  changed: Record<string, { app: unknown; here: unknown }>;
   state: PublishState;
   reasons: string[];
   asset_id: string | null;
@@ -246,6 +367,12 @@ export interface Picture {
   original_url: string | null;
   cutout_url: string | null;
   mask_url: string | null;
+  mask_version: string;
+  origin: "store" | "upload";
+  file_name: string | null;
+  added_by: string | null;
+  mark: "main" | "side" | "not_this" | null;
+  position: number;
   corners: Corner[] | null;
   made_by: string | null;
   edited_by: string | null;

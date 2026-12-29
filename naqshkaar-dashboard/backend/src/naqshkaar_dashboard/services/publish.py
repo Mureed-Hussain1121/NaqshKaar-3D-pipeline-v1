@@ -36,7 +36,7 @@ from typing import Any
 import httpx
 import jsonschema
 import yaml
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from naqshkaar_dashboard import images, scraper
@@ -409,10 +409,11 @@ def write(db: Session, supabase: Supabase, change: Change, *, by: str, dry_run: 
         product_id=change.product_id, action=change.action, status="failed", error="It did not finish",
         asset_id=change.asset_id, supabase_id=change.row_id, model_path=change.model_path, model_sha256=change.model_sha256,
         thumbnail_path=change.thumbnail_path, payload=change.payload, published_by=by,
-        leftovers=[f.path for f in change.files],
+        # the new files and the old ones: which of them the row uses in the end, only the row can say (`clean_up`)
+        leftovers=sorted({*(f.path for f in change.files), *change.old_files}),
     )  # fmt: skip
     try:
-        clean_up(db, supabase, change.product_id)
+        tidy(db, supabase)
         db.add(record)
         db.commit()  # before the first byte is sent: whatever happens now, the next try knows what to look for
         for file in change.files:
@@ -453,6 +454,13 @@ def write(db: Session, supabase: Supabase, change: Change, *, by: str, dry_run: 
         db.rollback()  # the next change takes them away
     result.status, result.message = "published", change.done
     return result
+
+
+def tidy(db: Session, supabase: Supabase) -> None:
+    """Whatever earlier changes left behind, of any product."""
+    waiting = select(Publication.product_id).where(func.jsonb_array_length(Publication.leftovers) > 0).distinct()
+    for product_id in db.scalars(waiting).all():
+        clean_up(db, supabase, product_id)
 
 
 def clean_up(db: Session, supabase: Supabase, product_id: int) -> list[str]:

@@ -16,6 +16,7 @@ calibration [--queue]         eight varied products to test the GPU worker with
 gpu-test STEP [--keep]        the first day on the GPU: memory, a, b, c, d, e; makes one comparison sheet a step
 replace-list [--output FILE]  rows entered by hand in Supabase next to what would replace them (reads only)
 get-cutout-model [--from F]   download the background remover (224 MB, MIT) and check it
+get-click-model               download the model behind "Click the object" (155 MB, Apache 2.0) and check it; optional
 supabase-check [--key K]      is Supabase reachable and does its table match? (reads only)
 publish ID... | --all-ready [--dry-run] [--overwrite-manual]
 publish-refresh               update price / stock / still-sold of published products
@@ -321,6 +322,21 @@ def get_cutout_model(source: str | None) -> int:
         with httpx.Client(timeout=120) as client:
             cutout.download_model(target, client)
     print(f"Saved and checked: {target}")
+    return 0
+
+
+def get_click_model() -> int:
+    import httpx
+
+    from naqshkaar_dashboard import segment
+
+    try:
+        with httpx.Client(timeout=120, headers={"User-Agent": "Naqshkaar-Dashboard"}) as client:
+            segment.download(client, lambda line: print(line, flush=True))
+    except (httpx.HTTPError, RuntimeError) as exc:
+        print(f"Not fetched: {exc}", file=sys.stderr)
+        return 1
+    print(f"{segment.NAME} is ready.")
     return 0
 
 
@@ -643,6 +659,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--output")
     p = sub.add_parser("get-cutout-model")
     p.add_argument("--from", dest="source", help="a copy you already have")
+    sub.add_parser("get-click-model")
     p = sub.add_parser("supabase-check")
     p.add_argument("--key", help="a key to test with (e.g. the publishable key, read-only)")
     p = sub.add_parser("publish")
@@ -672,6 +689,7 @@ def main(argv: list[str] | None = None) -> None:
         "gpu-test": lambda: gpu_test_cmd(args.step, args.keep, args.use, args.output, args.engine),
         "replace-list": lambda: replace_list(args.output),
         "get-cutout-model": lambda: get_cutout_model(args.source),
+        "get-click-model": lambda: get_click_model(),
         "supabase-check": lambda: supabase_check(args.key),
         "publish": lambda: publish_cmd(args.ids, args.all_ready, args.dry_run, args.overwrite_manual, args.replaces),
         "publish-refresh": lambda: publish_refresh(),

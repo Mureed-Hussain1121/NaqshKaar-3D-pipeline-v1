@@ -100,6 +100,8 @@ def db(engine) -> Engine:
                 id=1, name="Sofas", slug="sofa", parent_id=None, placement_type="floor"
             )
         )
+        for table in ("stores", "categories"):  # the rows above took their numbers themselves
+            conn.execute(text(f"SELECT setval(pg_get_serial_sequence('public.{table}', 'id'), 1)"))
     return engine
 
 

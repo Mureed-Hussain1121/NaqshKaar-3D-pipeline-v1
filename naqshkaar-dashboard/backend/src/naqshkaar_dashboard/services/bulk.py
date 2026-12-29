@@ -23,7 +23,7 @@ from naqshkaar_dashboard.services import (
 )
 from naqshkaar_dashboard.services.jobs import JobError
 from naqshkaar_dashboard.storage import Storage
-from naqshkaar_dashboard.supabase import Supabase
+from naqshkaar_dashboard.supabase import Supabase, SupabaseError
 
 MOST = 2000
 LIVE_WORDS = {"publish": "Publish", "again": "Publish again", "refresh": "Update price and stock", "hide": "Hide from the app",
@@ -36,7 +36,16 @@ def supabase_client() -> Supabase:
 
 def live_action(db: Session, storage: Storage, supabase: Supabase, client: Any, product_id: int, action: str, *, by: str,
                 dry_run: bool = False, columns: set[str] | None = None) -> publish.Result:  # fmt: skip
-    """One of the six things a person can do to a product in the app."""
+    """One of the six things a person can do to a product in the app. A connection that breaks is an answer, not a crash."""
+    try:
+        return _live_action(db, storage, supabase, client, product_id, action, by, dry_run, columns)
+    except SupabaseError as exc:
+        db.rollback()
+        return publish.Result(product_id, "failed", str(exc))
+
+
+def _live_action(db: Session, storage: Storage, supabase: Supabase, client: Any, product_id: int, action: str, by: str,
+                 dry_run: bool, columns: set[str] | None) -> publish.Result:  # fmt: skip
     if action in ("publish", "again"):
         return publish.publish_product(db, storage, supabase, client, product_id, by=by, dry_run=dry_run, again=action == "again")
     if action == "refresh":

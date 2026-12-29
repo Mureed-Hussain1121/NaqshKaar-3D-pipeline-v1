@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse
 from PIL import Image
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from naqshkaar_dashboard import cutout, flat, serializers
+from naqshkaar_dashboard import cutout, flat, segment, serializers
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import get_db, get_engine
 from naqshkaar_dashboard.deps import require_admin, storage_dep
@@ -33,6 +33,16 @@ router = APIRouter(prefix="/api", tags=["flow"], dependencies=[Depends(require_a
 
 class Corners(BaseModel):
     corners: list[tuple[float, float]] = Field(min_length=4, max_length=4)
+
+
+Part = Annotated[float, Field(ge=0, le=1)]
+
+
+class Pointed(BaseModel):
+    """Where a person clicked: (x, y, does it belong to the product), from 0 to 1; and a box around it."""
+
+    points: list[tuple[Part, Part, bool]] = Field(default=[], max_length=40)
+    box: tuple[Part, Part, Part, Part] | None = None
 
 
 class Regenerate(BaseModel):
@@ -171,6 +181,23 @@ def save_mask(
         raise _refuse(exc) from exc
     db.commit()
     return _shown(db, picture)
+
+
+@router.post("/pictures/{picture_id}/outline")
+def outline(picture_id: int, body: Pointed, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)):
+    """The outline of what a person points at, as a grey PNG. Nothing is saved: the page shows it, and saves the mask when
+    the person is happy with it."""
+    picture = _picture(db, picture_id)
+    try:
+        img = pictures.original(storage, picture)
+        mask = segment.outline(picture.stored_path, img, body.points, body.box)
+    except segment.NotInstalled as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except jobs.JobError as exc:
+        raise _refuse(exc) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return Response(cutout.png(mask), media_type="image/png")
 
 
 @router.put("/pictures/{picture_id}/corners")
