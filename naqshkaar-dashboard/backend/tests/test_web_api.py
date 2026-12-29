@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -194,3 +195,30 @@ def test_the_built_ui_is_served_and_deep_links_open_the_app(client):
     assert client.get("/assets/app.js").text == "console.log(1)"
     assert client.get("/api/nothing-here").status_code == 404  # never index.html for the API
     assert "id=root" in client.get("/../../etc/passwd").text  # no escape from dist
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "%5C%5C10.0.0.9%5Cshare%5Cx",
+        "%2F%2F10.0.0.9%2Fshare%2Fx",
+        "%2Fetc%2Fpasswd",
+        "D:%5Cx",
+        "a%5C..%5Cb",
+        "x%00y",
+    ],
+)
+def test_a_path_of_another_computer_is_never_opened(client, monkeypatch, path):
+    """On Windows, looking at a network path makes the computer sign in there. The page is answered without looking."""
+    dist = Path(get_settings().frontend_dist)
+    dist.mkdir(parents=True, exist_ok=True)
+    (dist / "index.html").write_text("<!doctype html><div id=root></div>", encoding="utf-8")
+    looked, resolve = [], Path.resolve
+
+    def spy(self, *args, **kwargs):
+        looked.append(str(self))
+        return resolve(dist / "index.html")
+
+    monkeypatch.setattr(Path, "resolve", spy)
+    assert "id=root" in client.get("/" + path).text
+    assert looked == []

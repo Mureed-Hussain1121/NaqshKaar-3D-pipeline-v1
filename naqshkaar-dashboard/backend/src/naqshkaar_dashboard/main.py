@@ -146,9 +146,11 @@ def _serve_web_ui(app: FastAPI) -> None:
             raise HTTPException(
                 404, "The web UI is not built. Run: cd frontend; npm install; npm run build"
             )
-        target = (dist / path).resolve()
-        if path and dist in target.parents and target.is_file():
-            return FileResponse(target)
+        # Checked before the disk is touched: on Windows, looking at \\host\share already signs in at that computer.
+        if path and not (path.startswith("/") or set(path) & {"\\", ":", "\0"}):
+            target = (dist / path).resolve()
+            if dist in target.parents and target.is_file():
+                return FileResponse(target)
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
