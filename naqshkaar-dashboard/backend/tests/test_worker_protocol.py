@@ -3,9 +3,13 @@
 from pathlib import Path
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
-from helpers import WORKER, claim, make_glb, queue
+from helpers import WORKER, claim, make_glb, queue, raw_photo_job
 from naqshkaar_dashboard.config import get_settings
+from naqshkaar_dashboard.db import get_engine
+from naqshkaar_dashboard.models import GenerationJob
+from naqshkaar_dashboard.services import jobs
 
 
 def test_hello_registers_the_worker_and_its_gpu(client, A, W):
@@ -23,7 +27,10 @@ def test_an_empty_queue_answers_204(client, W):
 
 def test_the_claimed_job_has_exactly_the_shape_the_worker_reads(client, A, W, make_product):
     product = make_product(width=119.4, depth=71.1, height=71.1)
-    job = queue(client, A, product, n=2)
+    job = {"id": raw_photo_job(product, n=2)}  # one that was queued before 2026-12-29
+    with Session(get_engine()) as s:
+        jobs._snapshot_dimensions(s.get(GenerationJob, job["id"]), jobs.get_product(s, product["id"]))
+        s.commit()
     payload = claim(client, W)
     assert set(payload) == {"job_id", "engine", "params", "attempt", "inputs", "product",
                             "target_dimensions_m"}  # fmt: skip
@@ -58,7 +65,7 @@ def test_the_worker_downloads_its_inputs_as_png_only_while_it_holds_the_job(
     claim(client, W)
     response = client.get(url, headers=W)
     assert response.status_code == 200 and response.headers["content-type"] == "image/png"
-    stored = next((Path(get_settings().data_dir) / "inputs").glob("*.png")).read_bytes()
+    stored = next((Path(get_settings().data_dir) / "cutouts").glob("*.png")).read_bytes()
     assert response.content == stored
     assert client.get(f"/api/worker/jobs/{job['id']}/inputs/5", headers=W).status_code == 404
     assert client.get(url).status_code == 401

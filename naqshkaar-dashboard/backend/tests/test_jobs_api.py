@@ -5,7 +5,7 @@ from pathlib import Path
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from helpers import claim, queue
+from helpers import claim, do_task, queue, raw_photo_job
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import GenerationJob
 
@@ -15,7 +15,7 @@ def job_count(db) -> int:
         return s.scalar(select(func.count()).select_from(GenerationJob))
 
 
-def test_a_job_copies_its_pictures_as_png_and_snapshots_the_size(client, A, make_product):
+def test_a_job_gets_cut_outs_and_snapshots_the_size(client, A, make_product):
     product = make_product(width=119.4, depth=71.1, height=71.1)
     job = queue(client, A, product, engine="mock", n=2, params={"seed": 7})
     assert job["status"] == "queued" and job["attempts"] == 0 and job["max_attempts"] == 2
@@ -26,11 +26,75 @@ def test_a_job_copies_its_pictures_as_png_and_snapshots_the_size(client, A, make
         "source": "scraped_spec",
     }
     assert job["params"] == {"delay_seconds": 3, "seed": 7}  # engine defaults + overrides
-    assert [i["role"] for i in job["inputs"]] == ["primary", "gallery"]
-    assert all((i["width_px"], i["height_px"]) == (64, 48) for i in job["inputs"])
-    stored = list((Path(get_settings().data_dir) / "inputs").glob("*.png"))
+    assert [i["role"] for i in job["inputs"]] == ["cutout", "cutout"] and job["protocol"] == 2
+    stored = list((Path(get_settings().data_dir) / "cutouts").glob("*.png"))
     assert len(stored) == 1  # both fake pictures are identical, so one content-addressed file
-    assert stored[0].read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    data = stored[0].read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n" and data[25] == 6  # colour with transparency
+
+
+def test_a_plain_photo_is_cut_out_first_and_that_is_said(client, A, make_product, db):
+    product = make_product(pictures=("front.jpg",))
+    body = {"product_id": product["id"], "engine": "trellis2", "image_ids": product["image_ids"]}
+    answer = client.post("/api/jobs", headers=A, json=body).json()
+    assert answer["job_id"] is None and "Removing the background, about 35 seconds" in answer["message"]
+    again = client.post("/api/jobs", headers=A, json=body).json()
+    assert again["task_id"] == answer["task_id"]  # pressed twice: one task
+    assert job_count(db) == 0
+    done = do_task(client, A, answer["task_id"])
+    job = client.get(f"/api/jobs/{done['result']['job_id']}", headers=A).json()
+    assert job["inputs"][0]["role"] == "cutout" and job_count(db) == 1
+    straight = client.post("/api/jobs", headers=A, json=body).json()  # its cut-out is there now
+    assert straight["job_id"] and straight["task_id"] is None
+
+
+def test_a_transparent_picture_is_used_as_it_is(client, A, make_product, store):
+    from conftest import QuickRemover
+
+    product, before = make_product(pictures=("alpha.png",)), QuickRemover.calls
+    job = queue(client, A, product)
+    assert job["inputs"][0]["role"] == "cutout" and QuickRemover.calls == before
+
+
+def test_trying_again_a_job_made_from_a_raw_photo_makes_one_from_the_cut_out(client, A, make_product):
+    product = make_product()
+    old = raw_photo_job(product, engine="trellis2", status="failed", params={"texture_size": 1024})
+    assert client.get(f"/api/jobs/{old}", headers=A).json()["from_a_raw_photo"] is True
+    answer = client.post(f"/api/jobs/{old}/retry", headers=A)
+    assert answer.status_code == 201
+    done = do_task(client, A, answer.json()["task_id"])
+    job = client.get(f"/api/jobs/{done['result']['job_id']}", headers=A).json()
+    assert (job["protocol"], job["engine"], job["inputs"][0]["role"]) == (2, "trellis2", "cutout")
+    assert job["params"]["texture_size"] == 1024 and not job["from_a_raw_photo"]
+    # that one is of the new kind: again at once
+    client.post(f"/api/jobs/{job['id']}/cancel", headers=A)
+    assert client.post(f"/api/jobs/{job['id']}/retry", headers=A).json()["job_id"]
+
+
+def test_when_memory_is_short_the_task_waits_says_so_and_can_be_cancelled(client, A, make_product, monkeypatch, db):
+    from naqshkaar_dashboard import machine
+    from naqshkaar_dashboard.db import get_engine
+    from naqshkaar_dashboard.services import tasks
+    from naqshkaar_dashboard.storage import get_storage
+
+    monkeypatch.setattr(machine, "short_of", lambda *a, **k: "Waiting for free memory: 0.4 GB is free, about 2.5 GB is needed.")
+    product, said = make_product(pictures=("front.jpg",)), []
+    task_id = client.post("/api/jobs", headers=A, json={
+        "product_id": product["id"], "engine": "mock", "image_ids": product["image_ids"]}).json()["task_id"]  # fmt: skip
+
+    def sleep(_seconds):
+        said.append(client.get(f"/api/tasks/{task_id}", headers=A).json()["message"])
+        if len(said) == 2:
+            assert client.post(f"/api/tasks/{task_id}/cancel", headers=A).status_code == 200
+
+    tasks.run_next(get_engine(), get_storage(), sleep=sleep)
+    assert "0.4 GB is free" in said[0]
+    assert client.get(f"/api/tasks/{task_id}", headers=A).json()["status"] == "cancelled" and job_count(db) == 0
+    # with memory again it goes on where it was: the picture is not fetched twice
+    monkeypatch.setattr(machine, "short_of", lambda *a, **k: None)
+    client.post(f"/api/tasks/{task_id}/again", headers=A)
+    do_task(client, A, task_id)
+    assert job_count(db) == 1
 
 
 def test_trellis2_takes_one_picture_and_more_is_refused_not_trimmed(client, A, make_product, db):
@@ -94,7 +158,7 @@ def test_a_picture_the_store_no_longer_serves_creates_no_job(client, A, make_pro
         "/api/jobs", headers=A,
         json={"product_id": product["id"], "engine": "mock", "image_ids": product["image_ids"]},
     )  # fmt: skip
-    assert response.status_code == 502 and "HTTP 404" in response.json()["detail"]
+    assert "HTTP 404" in do_task(client, A, response.json()["task_id"], status="failed")["error"]
     assert job_count(db) == 0
 
 
@@ -104,7 +168,7 @@ def test_a_store_page_that_is_not_a_picture_is_refused(client, A, make_product):
         "/api/jobs", headers=A,
         json={"product_id": product["id"], "engine": "mock", "image_ids": product["image_ids"]},
     )  # fmt: skip
-    assert response.status_code == 502 and "not a usable image" in response.json()["detail"]
+    assert "cannot be used" in do_task(client, A, response.json()["task_id"], status="failed")["error"]
 
 
 def test_a_queued_job_can_be_cancelled_once(client, A, W, make_product):

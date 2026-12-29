@@ -12,15 +12,14 @@ from PIL import Image
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from helpers import claim
-from naqshkaar_dashboard import birefnet, cli, flat, main, quality, webmodel
+from helpers import broken_glb, claim
+from naqshkaar_dashboard import birefnet, cli, flat, main, mesh, quality, webmodel
 from naqshkaar_dashboard.db import get_engine
 from naqshkaar_dashboard.models import Asset, GenerationJob, ProductPicture
 from naqshkaar_dashboard.services import assets, flow, pictures
 from naqshkaar_dashboard.storage import get_storage
 from test_pictures import photo, shop  # noqa: F401 - a fixture
 from test_protocol_v2 import GOOD, WORKER2, complete, finish, run, send, step
-from test_protocol_v2 import box_glb as red_box
 from test_publish import approved_model, supa  # noqa: F401 - a fixture
 from test_publish import publish as publish_it
 from test_quality import part, scene_of
@@ -29,7 +28,7 @@ WRONG = (0.5, 1.0, 0.5)
 
 
 def review(client, A, asset_id, decision="approve", **body):
-    front = {"front_ok": True} if decision == "approve" else {}
+    front = {"front_ok": True, "notes_ok": True} if decision == "approve" else {}
     answer = client.post(f"/api/assets/{asset_id}/review", headers=A, json={"decision": decision, **front, **body})
     assert answer.status_code == 200, answer.text
 
@@ -132,7 +131,7 @@ def test_a_model_approved_before_the_light_file_existed_says_what_to_do(client, 
     with db.begin() as conn:
         conn.execute(text("UPDATE studio.assets SET web_path = NULL"))
     now = step(product)
-    assert now.who == "person" and "Check again" in now.action and now.todo is None
+    assert now.who == "person" and "Make the app version again" in now.action and now.todo is None
 
 
 def test_the_model_approved_last_counts_everywhere(client, A, W, db, make_product, supa):  # noqa: F811
@@ -253,7 +252,7 @@ def test_a_rug_that_fails_is_never_sent_to_the_gpu(shop, db, make_product, monke
     product = make_product(title="Rug", width=200, depth=150, height=1.2, pictures=("plain.jpg", "plain2.jpg"))
     with db.begin() as conn:
         conn.execute(text("UPDATE public.categories SET slug = 'rug'"))
-    monkeypatch.setattr(quality, "colour_difference", lambda *a: 99.0)
+    monkeypatch.setattr(mesh, "external_resources", lambda gltf: ["image 0 points to 'elsewhere.png'"])
     assert run(shop, product).built == 1
     assert step(product).who == "person" and "corners" in step(product).action
     done = run(shop, product)
@@ -264,7 +263,7 @@ def test_a_rug_that_fails_is_never_sent_to_the_gpu(shop, db, make_product, monke
 def test_a_next_try_that_was_stopped_is_not_started_again(client, A, W, db, shop, make_product, how):  # noqa: F811
     product = make_product(pictures=("plain.jpg", "plain2.jpg"))
     run(shop, product)
-    finish(client, W, WRONG, WRONG)  # the next picture is queued now
+    finish(client, W, broken_glb(), broken_glb())  # the one automatic try is queued now
     with db.begin() as conn:
         conn.execute(text("UPDATE studio.generation_jobs SET status = :s WHERE status = 'queued'"), {"s": how})
     assert how in step(product).blocker
@@ -274,7 +273,7 @@ def test_a_next_try_that_was_stopped_is_not_started_again(client, A, W, db, shop
 def test_a_persons_no_outweighs_a_refused_candidate_of_the_same_try(client, A, W, shop, make_product):  # noqa: F811
     product = make_product(pictures=("plain.jpg", "plain2.jpg"))
     run(shop, product)
-    finish(client, W, GOOD, WRONG)
+    finish(client, W, GOOD, broken_glb())
     review(client, A, first_item(client, A)["candidates"][0]["id"], "reject", reason="size_wrong")
     assert "size" in step(product).action and step(product).who == "person"
     assert run(shop, product).queued == 0
@@ -286,7 +285,8 @@ def test_the_picture_a_person_chose_is_not_swapped_for_another(client, A, W, sho
     listed = client.get(f"/api/products/{product['id']}/pictures", headers=A).json()
     client.post(f"/api/pictures/{listed[1]['id']}/choose", headers=A)
     run(shop, product)
-    finish(client, W, WRONG, WRONG)
+    finish(client, W, broken_glb(), broken_glb())
+    finish(client, W, broken_glb(), broken_glb())  # the one automatic try, from the same picture
     assert step(product).who == "person"
     with Session(get_engine()) as s:
         assert {j.picture_id for j in s.query(GenerationJob)} == {listed[1]["id"]}
@@ -307,7 +307,7 @@ def test_a_job_completed_after_its_last_check_still_gets_its_next_try(client, W,
     product = make_product(pictures=("plain.jpg",))
     run(shop, product)
     job = claim(client, W, WORKER2)
-    send(client, W, job, 0, red_box(WRONG))
+    send(client, W, job, 0, broken_glb())
     main.check_new_models()
     complete(client, W, job)
     main.sweep_stale_jobs()
@@ -321,7 +321,7 @@ def test_one_product_that_cannot_be_queued_does_not_stop_the_others(client, W, s
         run(shop, product)
     for _ in (one, two):
         job = claim(client, W, WORKER2)
-        send(client, W, job, 0, red_box(WRONG))
+        send(client, W, job, 0, broken_glb())
         complete(client, W, job)
     assets.check_pending(get_engine(), get_storage())
 

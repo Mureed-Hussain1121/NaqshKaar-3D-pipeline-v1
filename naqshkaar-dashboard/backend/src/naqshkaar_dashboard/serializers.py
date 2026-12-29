@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import (
     Asset,
     GenerationEngine,
@@ -46,6 +47,7 @@ def job(
         },
         "asset_id": str(j.asset.id) if j.asset else None,
         "protocol": j.protocol,
+        "from_a_raw_photo": j.protocol < 2,  # the old kind: "Try again" removes the background first
         "candidates": j.candidates,
         "asset_ids": [str(a.id) for a in j.assets],
         "inputs": [
@@ -99,8 +101,11 @@ def worker(w: Worker, online: bool) -> dict[str, Any]:
 
 
 def asset(a: Asset) -> dict[str, Any]:
+    from naqshkaar_dashboard.services import assets
+
     # turning or checking again rewrites the files: a new address, or the browser shows the old model
     version = f"?v={int(a.checked_at.timestamp() * 1000)}" if a.checked_at else ""
+    light = (a.metrics or {}).get("web_sha256")  # it can be made again without a new check
     return {
         "id": str(a.id),
         "product_id": a.product_id,
@@ -115,7 +120,8 @@ def asset(a: Asset) -> dict[str, Any]:
         },
         "runtime_meta": a.runtime_meta,
         "file_url": f"/api/assets/{a.id}/file{version}",  # the fitted file once checked, else the original
-        "web_file_url": f"/api/assets/{a.id}/web-file{version}" if a.web_path else None,  # what the app loads
+        "web_file_url": f"/api/assets/{a.id}/web-file?v={light[:12]}" if a.web_path and light else None,  # what the app loads
+        "web_is_current": assets.light_is_current(a),
         "web_size_bytes": a.web_size_bytes,
         "web_triangles": a.web_triangles,
         "candidate": a.candidate,
@@ -129,6 +135,9 @@ def asset(a: Asset) -> dict[str, Any]:
         "photo_picture_url": f"/api/assets/{a.id}/photo-picture{version}" if a.photo_match else None,
         "paint": a.paint and {"by": a.paint["by"], "at": a.paint["at"]},
         "front_confirmed_by": a.front_confirmed_by,
+        "notes": assets.notes(a),  # what "Approve anyway?" shows
+        "approved_with": a.approved_with,
+        "shown_as_a_box": bool(a.distortion and round(a.distortion, 6) > get_settings().distortion_fail),
         "reject_reason": a.reject_reason,
         "fitted": bool(a.fit_path),
         "checks": a.checks or [],

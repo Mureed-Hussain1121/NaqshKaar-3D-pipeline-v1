@@ -391,11 +391,18 @@ def problems(picture: ProductPicture | None, asked: Sequence[Question] = ()) -> 
         return ["No picture can be used."]
     if picture.error:
         return [picture.error]
-    waiting = [q.text for q in questions.open_ones(asked)]
+    return [*waits(picture), *(q.text for q in questions.open_ones(asked))]
+
+
+def waits(picture: ProductPicture) -> list[str]:
+    """What is wrong with the picture itself or its cut-out. The automatic run waits for a person then: GPU time is
+    dear. The questions about it (made by an AI, a room, a set) are no reason to wait: they are written on the model."""
+    if picture.error:
+        return [picture.error]
     if picture.accepted_by:
-        return waiting
+        return []
     found = [] if picture.cutout_path else ["No cut-out yet."]
-    found += waiting + [NOTE_TEXT[n["code"]] for n in picture.cutout_meta.get("notes", []) if n.get("look")]
+    found += [NOTE_TEXT[n["code"]] for n in picture.cutout_meta.get("notes", []) if n.get("look")]
     if (picture.scores or {}).get("drawing"):
         found.append("It looks like a drawing, not a photo.")
     if _measured(picture):

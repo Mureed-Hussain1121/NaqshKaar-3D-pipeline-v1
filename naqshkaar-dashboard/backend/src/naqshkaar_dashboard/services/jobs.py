@@ -13,16 +13,16 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import httpx
 from PIL import Image
 from sqlalchemy import RowMapping, func, select, text
 from sqlalchemy.orm import Session
 
-from naqshkaar_dashboard import images, scraper
+from naqshkaar_dashboard import scraper
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import (
     ACTIVE_JOB_STATUSES,
@@ -77,100 +77,35 @@ def _snapshot_dimensions(job: GenerationJob, product: RowMapping) -> None:
 # ------------------------------------------------------------------------------ creating jobs
 
 
-def create_job(
-    db: Session,
-    storage: Storage,
-    client: httpx.Client,
-    *,
-    product_id: int,
-    engine_code: str,
-    image_ids: list[int],
-    params: dict[str, Any] | None = None,
-    priority: int = 0,
-) -> GenerationJob:
-    """Validate the request, copy the chosen pictures into storage as PNG, then queue the job.
+MAX_PICTURES = 4  # of one product, for one model
 
-    Pictures are downloaded BEFORE anything is written, so a picture the store no longer serves
-    produces a clear error and no half-made job."""
-    settings = get_settings()
+
+def check_number(engine: GenerationEngine, count: int, params: dict[str, Any] | None) -> None:
+    """An engine that takes one picture looks at the others only when it is told how (`several_pictures`)."""
+    how = {**(engine.default_params or {}), **(params or {})}.get("several_pictures")
+    if count > engine.max_input_images and not how:
+        raise JobError(
+            f"{engine.display_name} uses at most {engine.max_input_images} picture(s), but {count} were chosen. "
+            "Choose fewer, or say how to use several: extra pictures would be ignored silently."
+        )
+    if count > MAX_PICTURES:
+        raise JobError(f"At most {MAX_PICTURES} pictures of a product can be used for one model")
+
+
+def usable_engine(db: Session, engine_code: str) -> GenerationEngine:
+    engine = db.get(GenerationEngine, engine_code)
+    if engine is None or not engine.is_enabled:
+        raise JobError(f"Engine '{engine_code}' is not available")
+    return engine
+
+
+def product_for_a_model(db: Session, product_id: int) -> RowMapping:
     product = get_product(db, product_id)
     if product is None:
         raise JobError(f"No product with id {product_id}", 404)
     if not product["is_active"]:
         raise JobError("This product is no longer listed by the store (inactive)", 409)
-    if not questions.set_is_settled(db, product):
-        raise JobError(questions.SET_REFUSED, 409)
-
-    engine = db.get(GenerationEngine, engine_code)
-    if engine is None or not engine.is_enabled:
-        raise JobError(f"Engine '{engine_code}' is not available")
-    if not image_ids:
-        raise JobError("Choose at least one picture")
-    if len(set(image_ids)) != len(image_ids):
-        raise JobError("The same picture was chosen twice")
-    if len(image_ids) > engine.max_input_images:
-        raise JobError(
-            f"{engine.display_name} uses at most {engine.max_input_images} picture(s), but "
-            f"{len(image_ids)} were chosen. Choose fewer: extra pictures would be ignored silently."
-        )
-
-    rows = (
-        db.execute(select(scraper.product_images).where(scraper.product_images.c.id.in_(image_ids)))
-        .mappings()
-        .all()
-    )
-    by_id = {row["id"]: row for row in rows}
-    ordered: list[RowMapping] = []
-    for image_id in image_ids:
-        row = by_id.get(image_id)
-        if row is None or row["product_id"] != product_id:
-            raise JobError(f"Picture {image_id} does not belong to product {product_id}")
-        ordered.append(row)
-
-    limit = settings.max_input_image_mb * 1024 * 1024
-    prepared: list[tuple[RowMapping, images.PreparedImage, str]] = []
-    for row in ordered:
-        picture = images.to_png(images.fetch(row["source_url"], client, limit))
-        rel = f"inputs/{picture.sha256}.png"  # content-addressed: one copy however many jobs use it
-        if not storage.exists(rel):
-            storage.write(rel, picture.png)
-        prepared.append((row, picture, rel))
-
-    job = GenerationJob(
-        product_id=product_id,
-        engine_code=engine.code,
-        status="queued",
-        priority=priority,
-        params={**(engine.default_params or {}), **(params or {})},
-        attempts=0,
-        max_attempts=settings.job_max_attempts,
-        progress=0.0,
-        runtime_meta={},
-        log="",
-    )
-    _snapshot_dimensions(job, product)
-    job.inputs = [
-        JobInput(
-            position=position,
-            product_image_id=row["id"],
-            source_url=row["source_url"],
-            stored_path=rel,
-            sha256=picture.sha256,
-            width_px=picture.width,
-            height_px=picture.height,
-            view_angle="unknown",
-            role="primary" if row["is_primary"] else "gallery",
-        )
-        for position, (row, picture, rel) in enumerate(prepared)
-    ]
-    _append_log(
-        job,
-        f"[dashboard] queued for '{product['title']}' with {engine.code} and "
-        f"{len(prepared)} picture(s)",
-    )
-    db.add(job)
-    db.flush()
-    return job
+    return product
 
 
 def create_picture_job(
@@ -179,58 +114,60 @@ def create_picture_job(
     *,
     picture: ProductPicture,
     engine_code: str,
+    more: Sequence[ProductPicture] = (),
     candidates: int | None = None,
     params: dict[str, Any] | None = None,
     priority: int = 0,
     note: str = "",
 ) -> GenerationJob:
-    """A protocol 2 job: the worker gets the cut-out of one picture and may send several candidates."""
-    product = get_product(db, picture.product_id)
-    if product is None:
-        raise JobError(f"No product with id {picture.product_id}", 404)
-    if not product["is_active"]:
-        raise JobError("This product is no longer listed by the store (inactive)", 409)
-    if not questions.set_is_settled(db, product, picture):
-        raise JobError(questions.SET_REFUSED, 409)
-    waiting = questions.open_ones(questions.of(db, [picture])[picture.id])
-    if waiting:
-        raise JobError("A person has to look at this picture first. " + " ".join(q.text for q in waiting), 409)
-    engine = db.get(GenerationEngine, engine_code)
-    if engine is None or not engine.is_enabled:
-        raise JobError(f"Engine '{engine_code}' is not available")
-    if not picture.cutout_path or not storage.exists(picture.cutout_path):
+    """The one way to make a job: the worker gets the cut-out of the picture (and of up to three `more` of the same
+    product, from other sides) and may send several candidates. Pictures without a cut-out: services/make.py. What only
+    a person can say about a picture stops nothing here: it is written on the model (assets.check_asset)."""
+    product = product_for_a_model(db, picture.product_id)
+    engine = usable_engine(db, engine_code)
+    chosen = [picture, *more]
+    if len({p.id for p in chosen}) != len(chosen):
+        raise JobError("The same picture was chosen twice")
+    settings = {**(engine.default_params or {}), **(params or {})}
+    check_number(engine, len(chosen), params)
+    if any(p.product_id != picture.product_id for p in chosen):
+        raise JobError("The pictures belong to different products")
+    if any(not p.cutout_path or not storage.exists(p.cutout_path) for p in chosen):
         raise JobError("The picture has no cut-out yet", 409)
     count = get_settings().candidates if candidates is None else candidates
     if not 1 <= count <= MAX_CANDIDATES:
         raise JobError(f"Between 1 and {MAX_CANDIDATES} candidates")
-    with Image.open(storage.path(picture.cutout_path)) as img:
-        width, height = img.size
+    sizes = []
+    for p in chosen:
+        with Image.open(storage.path(p.cutout_path)) as img:
+            sizes.append(img.size)
+    if settings.get("several_pictures") and not more:
+        # an engine set to several pictures: the product's other good ones go along, when there are any
+        chosen += _further_cutouts(db, storage, picture)
+        if len(chosen) == 1 and (params or {}).get("several_pictures"):  # asked for, for this very model
+            raise JobError("Several pictures were asked for, but no other picture of this product has a cut-out", 409)
+        for p in chosen[1:]:
+            with Image.open(storage.path(p.cutout_path)) as img:
+                sizes.append(img.size)
     job = GenerationJob(
         product_id=picture.product_id, engine_code=engine.code, status="queued", priority=priority,
-        protocol=2, candidates=count, picture_id=picture.id,
-        params={**(engine.default_params or {}), **(params or {})},
+        protocol=2, candidates=count, picture_id=picture.id, params=settings,
         attempts=0, max_attempts=get_settings().job_max_attempts, progress=0.0, runtime_meta={}, log="",
     )  # fmt: skip
     _snapshot_dimensions(job, product)
-    more = _further_cutouts(db, storage, picture) if job.params.get("several_pictures") else []
-    if job.params.get("several_pictures") and not more:
-        raise JobError("Several pictures were asked for, but no other picture of this product has a cut-out", 409)
-    sizes = [(width, height)]
-    for other in more:
-        with Image.open(storage.path(other.cutout_path)) as img:
-            sizes.append(img.size)
     job.inputs = [
         JobInput(
             position=position, product_image_id=None, source_url=p.source_url, stored_path=p.cutout_path,
             sha256=Path(p.cutout_path).stem, width_px=size[0], height_px=size[1], view_angle="unknown",
             role="cutout",
         )
-        for position, (p, size) in enumerate(zip([picture, *more], sizes, strict=True))
+        for position, (p, size) in enumerate(zip(chosen, sizes, strict=True))
     ]  # fmt: skip
     _append_log(
         job,
         f"[dashboard] queued for '{product['title']}' with {engine.code}: the cut-out of picture "
-        f"{picture.position + 1}, {count} candidate(s){'. ' + note if note else ''}",
+        f"{picture.position + 1}{f' and {len(chosen) - 1} more' if len(chosen) > 1 else ''}, {count} candidate(s)"
+        f"{'. ' + note if note else ''}",
     )
     db.add(job)
     db.flush()
@@ -248,7 +185,8 @@ def _further_cutouts(db: Session, storage: Storage, picture: ProductPicture) -> 
         .order_by(ProductPicture.score.desc().nulls_last(), ProductPicture.position)
     ).all()  # fmt: skip
     asked = questions.of(db, list(rows))
-    return [p for p in rows if not pictures.problems(p, asked[p.id]) and storage.exists(p.cutout_path)][:3]
+    good = [p for p in rows if not pictures.problems(p, asked[p.id]) and storage.exists(p.cutout_path)]
+    return good[: MAX_PICTURES - 1]
 
 
 def cancel_job(job: GenerationJob) -> None:
@@ -259,51 +197,36 @@ def cancel_job(job: GenerationJob) -> None:
     _append_log(job, "[dashboard] cancelled")
 
 
-def retry_job(db: Session, job: GenerationJob) -> GenerationJob:
-    """Run a finished job again as a NEW job: same engine, parameters and stored pictures, but the
-    product's CURRENT dimensions."""
+def retry_job(db: Session, storage: Storage, job: GenerationJob) -> GenerationJob:
+    """Run a finished job again as a NEW job: same engine, settings and cut-outs, but the product's CURRENT dimensions.
+    A job of the old kind, made from the store's raw photo, has no cut-out: services/make.py makes one first."""
     if job.status not in RETRYABLE_FROM:
         raise JobError(f"Only a finished job can be run again; this one is {job.status}", 409)
-    product = get_product(db, job.product_id)
-    if product is None:
-        raise JobError(f"Product {job.product_id} no longer exists", 404)
-    picture = db.get(ProductPicture, job.picture_id) if job.picture_id else None
-    if not questions.set_is_settled(db, product, picture):
-        raise JobError(questions.SET_REFUSED, 409)
+    if made_from_a_raw_photo(job):
+        raise JobError("This job was made from the raw photo: its background has to be removed first", 409)
+    product = product_for_a_model(db, job.product_id)
+    if any(not storage.exists(i.stored_path) for i in job.inputs):
+        raise JobError("The pictures of this job are gone; make the model from a picture instead", 409)
     new = GenerationJob(
-        product_id=job.product_id,
-        engine_code=job.engine_code,
-        status="queued",
-        priority=job.priority,
-        params=dict(job.params or {}),
-        protocol=job.protocol,
-        candidates=job.candidates,
-        picture_id=job.picture_id,
-        attempts=0,
-        max_attempts=get_settings().job_max_attempts,
-        progress=0.0,
-        runtime_meta={},
-        log="",
-    )
+        product_id=job.product_id, engine_code=usable_engine(db, job.engine_code).code, status="queued", priority=job.priority,
+        params=dict(job.params or {}), protocol=job.protocol, candidates=job.candidates, picture_id=job.picture_id,
+        attempts=0, max_attempts=get_settings().job_max_attempts, progress=0.0, runtime_meta={}, log="",
+    )  # fmt: skip
     _snapshot_dimensions(new, product)
     new.inputs = [
-        JobInput(
-            position=i.position,
-            product_image_id=i.product_image_id,
-            source_url=i.source_url,
-            stored_path=i.stored_path,
-            sha256=i.sha256,
-            width_px=i.width_px,
-            height_px=i.height_px,
-            view_angle=i.view_angle,
-            role=i.role,
-        )
+        JobInput(position=i.position, product_image_id=i.product_image_id, source_url=i.source_url, stored_path=i.stored_path,
+                 sha256=i.sha256, width_px=i.width_px, height_px=i.height_px, view_angle=i.view_angle, role=i.role)
         for i in job.inputs
-    ]
+    ]  # fmt: skip
     _append_log(new, f"[dashboard] re-run of job {job.id}")
     db.add(new)
     db.flush()
     return new
+
+
+def made_from_a_raw_photo(job: GenerationJob) -> bool:
+    """Every job before 2026-12-29 that the Generate page made: the worker refuses a picture with a background."""
+    return job.protocol < 2 or any(i.role != "cutout" for i in job.inputs)
 
 
 # ------------------------------------------------------------------------------ worker protocol

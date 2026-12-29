@@ -5,28 +5,45 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from naqshkaar_dashboard import images, scraper, serializers
+from naqshkaar_dashboard import scraper, serializers
 from naqshkaar_dashboard.db import get_db
-from naqshkaar_dashboard.deps import image_client, require_admin, storage_dep
-from naqshkaar_dashboard.models import JOB_STATUSES, GenerationEngine, GenerationJob, Worker
-from naqshkaar_dashboard.services import jobs
+from naqshkaar_dashboard.deps import require_admin, storage_dep
+from naqshkaar_dashboard.models import (
+    JOB_STATUSES,
+    MAX_CANDIDATES,
+    ApiKey,
+    GenerationEngine,
+    GenerationJob,
+    Worker,
+)
+from naqshkaar_dashboard.services import jobs, make
 from naqshkaar_dashboard.storage import Storage
 
 router = APIRouter(prefix="/api", tags=["jobs"], dependencies=[Depends(require_admin)])
 
 
 class JobCreate(BaseModel):
+    """Pictures by our own number (`picture_ids`) or by their number on the store's page (`image_ids`). The first is the
+    main one."""
+
     product_id: int
     engine: str
-    image_ids: list[int] = Field(min_length=1, max_length=8)
+    picture_ids: list[int] = Field(default=[], max_length=8)
+    image_ids: list[int] = Field(default=[], max_length=8)
+    candidates: int | None = Field(default=None, ge=1, le=MAX_CANDIDATES)
     params: dict[str, Any] = {}
     priority: int = Field(default=0, ge=-100, le=100)
+
+    @model_validator(mode="after")
+    def at_least_one(self) -> JobCreate:
+        if not self.picture_ids and not self.image_ids:
+            raise ValueError("Choose at least one picture")
+        return self
 
 
 def _job_or_404(db: Session, job_id: uuid.UUID) -> GenerationJob:
@@ -36,32 +53,31 @@ def _job_or_404(db: Session, job_id: uuid.UUID) -> GenerationJob:
     return job
 
 
+def _answer(made: make.Made) -> dict[str, Any]:
+    """The job, when there is one; and always which of the three it became (services/make.py)."""
+    return {**(serializers.job(made.job, detail=True) if made.job else {}), **made.as_json()}
+
+
 @router.post("/jobs", status_code=status.HTTP_201_CREATED)
 def create_job(
     body: JobCreate,
     db: Session = Depends(get_db),
     storage: Storage = Depends(storage_dep),
-    client: httpx.Client = Depends(image_client),
+    key: ApiKey = Depends(require_admin),
 ):
     try:
-        job = jobs.create_job(
-            db,
-            storage,
-            client,
-            product_id=body.product_id,
-            engine_code=body.engine,
-            image_ids=body.image_ids,
-            params=body.params,
-            priority=body.priority,
-        )
+        ids = body.picture_ids
+        if body.image_ids:
+            jobs.product_for_a_model(db, body.product_id)
+            ids = [*ids, *(p.id for p in make.store_pictures(db, body.product_id, body.image_ids))]
+        made = make.ask(
+            db, storage, product_id=body.product_id, picture_ids=ids, engine_code=body.engine,
+            candidates=body.candidates, params=body.params, priority=body.priority, by=key.name,
+        )  # fmt: skip
     except jobs.JobError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
-    except images.ImageFetchError as exc:
-        raise HTTPException(
-            status.HTTP_502_BAD_GATEWAY, f"Could not get a picture from the store: {exc}"
-        ) from exc
     db.commit()
-    return serializers.job(job, detail=True)
+    return _answer(made)
 
 
 @router.get("/jobs")
@@ -119,13 +135,16 @@ def cancel_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
 
 
 @router.post("/jobs/{job_id}/retry", status_code=status.HTTP_201_CREATED)
-def retry_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
+def retry_job(
+    job_id: uuid.UUID, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep),
+    key: ApiKey = Depends(require_admin),
+):  # fmt: skip
     try:
-        new = jobs.retry_job(db, _job_or_404(db, job_id))
+        made = make.again(db, storage, _job_or_404(db, job_id), key.name)
     except jobs.JobError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
     db.commit()
-    return serializers.job(new, detail=True)
+    return _answer(made)
 
 
 @router.get("/engines")

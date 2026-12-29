@@ -187,6 +187,8 @@ class GenerationJob(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # in the bin (services/bin.py)
+    deleted_by: Mapped[str | None] = mapped_column(Text)
 
     inputs: Mapped[list[JobInput]] = relationship(
         order_by="JobInput.position", cascade="all, delete-orphan", lazy="selectin"
@@ -233,6 +235,12 @@ class ProductPicture(Base):
     ai_mark: Mapped[str | None] = mapped_column(Text)  # named | probable: an AI made it (services/questions.py)
     confirmed: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))  # a person's answers
     error: Mapped[str | None] = mapped_column(Text)
+    origin: Mapped[str] = mapped_column(Text, server_default=text("'store'"))  # store | upload
+    file_name: Mapped[str | None] = mapped_column(Text)  # as the person called it; only shown, never a path
+    added_by: Mapped[str | None] = mapped_column(Text)
+    mark: Mapped[str | None] = mapped_column(Text)  # side: another side of it | not_this: something else
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # in the bin (services/bin.py)
+    deleted_by: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -306,6 +314,7 @@ class Asset(Base):
     web_path: Mapped[str | None] = mapped_column(Text)
     web_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     web_triangles: Mapped[int | None] = mapped_column(Integer)
+    web_version: Mapped[str | None] = mapped_column(Text)  # of webmodel/ when it was made; an older one is not used
     metrics: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     # Checks (services/assets.py): the file scaled to the product's real size, and how it went.
     fit_path: Mapped[str | None] = mapped_column(Text)
@@ -325,8 +334,13 @@ class Asset(Base):
     front_confirmed_by: Mapped[str | None] = mapped_column(Text)  # its size cannot tell front from back
     photo_match: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # photo_match.py: view, overlap, colours
     paint: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # a colour correction a person accepted
+    # {by, at, notes, exactly_this_product}: the notes a person saw when approving it anyway
+    approved_with: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     reviewed_by: Mapped[str | None] = mapped_column(Text)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    uploaded_by: Mapped[str | None] = mapped_column(Text)  # a GLB a person brought
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # in the bin (services/bin.py)
+    deleted_by: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -359,7 +373,103 @@ class DashboardSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class ProductEdit(Base):
+    """What a person changed about a product, beside the store's data (view studio.products). An empty column means "as
+    the store says". For an added product (store `own`) only `version`, the bin and accepted reasons are used: its row
+    in public.products is ours."""
+
+    __tablename__ = "product_edits"
+
+    product_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # FK in the migration
+    title: Mapped[str | None] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)  # '' = taken away
+    price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    price_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    in_stock: Mapped[bool | None] = mapped_column(Boolean)
+    category_id: Mapped[int | None] = mapped_column(Integer)
+    width_cm: Mapped[Decimal | None] = mapped_column(Numeric(6, 1))  # the three of them together
+    depth_cm: Mapped[Decimal | None] = mapped_column(Numeric(6, 1))
+    height_cm: Mapped[Decimal | None] = mapped_column(Numeric(6, 1))
+    color: Mapped[str | None] = mapped_column(Text)
+    material: Mapped[str | None] = mapped_column(Text)
+    product_url: Mapped[str | None] = mapped_column(Text)
+    components: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True))  # [] = one piece
+    # {field: {by, at, was}}: `was` is the store's value then, so a later change by the store is noticed
+    about: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    accepted_reasons: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
+    version: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    updated_by: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_by: Mapped[str | None] = mapped_column(Text)
+
+
+class Activity(Base):
+    """Who did what, when, and what it was before."""
+
+    __tablename__ = "activity"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.clock_timestamp())
+    who: Mapped[str] = mapped_column(Text)
+    what: Mapped[str] = mapped_column(Text)  # a code, services/history.py
+    product_id: Mapped[int | None] = mapped_column(BigInteger, index=True)  # no FK: history outlives what it is about
+    ref: Mapped[str | None] = mapped_column(Text)
+    title: Mapped[str | None] = mapped_column(Text)
+    before: Mapped[Any] = mapped_column(JSONB(none_as_null=True))
+    after: Mapped[Any] = mapped_column(JSONB(none_as_null=True))
+
+
+class Setting(Base):
+    """What a person set on the Settings page. Never a key or a password."""
+
+    __tablename__ = "settings"
+
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[Any] = mapped_column(JSONB)
+    updated_by: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+TASK_STATUSES = ("queued", "running", "done", "failed", "cancelled")
+
+
+class Task(Base):
+    """Long work the dashboard does itself, one at a time (services/tasks.py). `finished_items` is why it can be stopped
+    at any point and go on without doing anything twice."""
+
+    __tablename__ = "tasks"
+    __table_args__ = (
+        CheckConstraint(_in("status", TASK_STATUSES), name="status"),
+        Index("ix_tasks_queue", "status", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text)
+    key: Mapped[str | None] = mapped_column(Text)  # the same work asked for twice is one task
+    params: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    status: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
+    progress: Mapped[float] = mapped_column(Float, server_default=text("0"))
+    message: Mapped[str | None] = mapped_column(Text)
+    finished_items: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    result: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    error: Mapped[str | None] = mapped_column(Text)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    created_by: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _now()
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 PUBLICATION_STATUSES = ("published", "failed", "skipped")
+# what was done to the row in Supabase; the latest one that worked says how the product stands there
+PUBLICATION_ACTIONS = ("publish", "refresh", "hide", "show", "delete")
 
 
 class Publication(Base):
@@ -368,9 +478,13 @@ class Publication(Base):
     are never overwritten."""
 
     __tablename__ = "publications"
-    __table_args__ = (CheckConstraint(_in("status", PUBLICATION_STATUSES), name="status"),)
+    __table_args__ = (
+        CheckConstraint(_in("status", PUBLICATION_STATUSES), name="status"),
+        CheckConstraint(_in("action", PUBLICATION_ACTIONS), name="action"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    action: Mapped[str] = mapped_column(Text, server_default=text("'publish'"))
     product_id: Mapped[int] = mapped_column(BigInteger, index=True)  # FK in the migration
     asset_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("studio.assets.id", ondelete="SET NULL")
@@ -383,4 +497,6 @@ class Publication(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     error: Mapped[str | None] = mapped_column(Text)
     published_by: Mapped[str | None] = mapped_column(Text)
+    # files uploaded but not (or no longer) used by a row: the next try takes them away (services/publish.py)
+    leftovers: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     created_at: Mapped[datetime] = _now()

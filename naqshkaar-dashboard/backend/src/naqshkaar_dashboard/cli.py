@@ -6,6 +6,7 @@ list-keys / revoke-key ID     manage keys
 db-check                      database, migration, scraper contract, queue, workers
 serve [--host H] [--port P]   run the API and the web UI
 check-models                  check models waiting now (the server does this by itself)
+remake-light ID... | --all [--dry-run]  make the file for the app again, where an older tool made it (needs no GPU)
 select FILE                   work on the products in this list (ids from `catalogue targets --ids`)
 choose FILE [--report F] [--leave-out F]  the final list from the scraper's candidates (`catalogue targets --candidates`), by their pictures
 contact-sheet FILE [IDS]      a PDF with each product's picture, cut-out, name and size, to look at before GPU time
@@ -172,6 +173,45 @@ def check_models() -> int:
     n = assets.check_pending(get_engine(), get_storage(), limit=1000)
     print(f"Checked {n} model(s).")
     return 0
+
+
+def remake_light(ids: list[str], every: bool, dry_run: bool) -> int:
+    """The files for the app, again. IDS: a model (its first letters are enough) or a product's number."""
+    from naqshkaar_dashboard.models import Asset
+
+    if not ids and not every:
+        print("Say which models, or --all for every one that is out of date.", file=sys.stderr)
+        return 2
+    with session_scope() as db:
+        titles = dict(db.execute(select(scraper.products.c.id, scraper.products.c.title)).tuples().all())
+        rows = db.scalars(select(Asset).order_by(Asset.created_at)).all()
+        if every:
+            chosen = [a for a in rows if assets.wants_new_light(a)]
+        else:
+            chosen = [a for a in rows if any(str(a.id).startswith(i) or str(a.product_id) == i for i in ids)
+                      and a.fit_path and a.status not in ("received", "checking")]  # fmt: skip
+        todo = [(a.id, f"{str(a.id)[:8]}  {titles.get(a.product_id, '?')} ({a.status})") for a in chosen]
+    if not todo:
+        print("Nothing to do: every model has a current file for the app." if every else "No model matches.")
+        return 0 if every else 2
+    if dry_run:
+        print(f"{len(todo)} file(s) would be made again, about {len(todo) * 16 // 60 + 1} minute(s):")
+        print("\n".join(f"  {name}" for _, name in todo))
+        return 0
+    failed = 0
+    for n, (asset_id, name) in enumerate(todo, 1):
+        try:
+            with session_scope() as db:
+                asset = db.get(Asset, asset_id)
+                good = assets.remake_light(db, get_storage(), asset)
+                why = "" if good else next((c["message"] for c in asset.checks if c["outcome"] == "fail"
+                                            and c["code"] in assets.LIGHT_CODES), "unknown")  # fmt: skip
+        except (jobs.JobError, OSError, ValueError) as exc:
+            good, why = False, str(exc)
+        failed += not good
+        print(f"[{n}/{len(todo)}] {name}: " + ("made" if good else f"NOT made. {why}"), flush=True)
+    print(f"{len(todo) - failed} made, {failed} not. Products that are live now say “newer version here” on the Publish page.")
+    return 1 if failed else 0
 
 
 NAQSHKAAR_COLUMNS = (
@@ -569,6 +609,10 @@ def main(argv: list[str] | None = None) -> None:
     )
     p.add_argument("--port", type=int, default=8100)
     sub.add_parser("check-models")
+    p = sub.add_parser("remake-light")
+    p.add_argument("ids", nargs="*", help="models (the first letters are enough) or product numbers")
+    p.add_argument("--all", action="store_true", dest="every", help="every model whose file is missing or out of date")
+    p.add_argument("--dry-run", action="store_true", help="only say which")
     p = sub.add_parser("select")
     p.add_argument("file")
     p = sub.add_parser("choose")
@@ -618,6 +662,7 @@ def main(argv: list[str] | None = None) -> None:
         "db-check": lambda: db_check(),
         "serve": lambda: serve(args.host, args.port),
         "check-models": lambda: check_models(),
+        "remake-light": lambda: remake_light(args.ids, args.every, args.dry_run),
         "select": lambda: select_cmd(args.file),
         "choose": lambda: choose_cmd(args.file, args.report, not args.no_fetch, args.leave_out),
         "contact-sheet": lambda: contact_sheet(args.file, args.ids),

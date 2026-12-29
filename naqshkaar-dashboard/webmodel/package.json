@@ -1,7 +1,7 @@
 {
   "name": "naqshkaar-webmodel",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "description": "Turns a fitted master GLB into the light file the app loads: 60k to 100k triangles, 2K WebP textures, Draco.",
   "engines": { "node": ">=20" },

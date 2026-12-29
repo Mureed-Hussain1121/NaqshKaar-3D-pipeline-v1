@@ -8,7 +8,7 @@ from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from helpers import claim
+from helpers import broken_glb, claim
 from naqshkaar_dashboard import cli, seeds
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import get_engine
@@ -42,7 +42,7 @@ def worker(client, W, shape):
     def once(_seconds):
         job = claim(client, W, WORKER2)
         assert job is not None, "nothing is queued, but the command still waits"
-        model = trimesh.Scene([part(*p) for p in shape]).export(file_type="glb")
+        model = shape if isinstance(shape, bytes) else trimesh.Scene([part(*p) for p in shape]).export(file_type="glb")
         meta = json.dumps({"seconds": 61, "stages": STAGES})
         assert send(client, W, job, 0, model, meta=meta).status_code == 200
         assert complete(client, W, job).status_code == 200
@@ -110,7 +110,7 @@ def test_a_day_on_the_gpu(client, W, ready, tmp_path, capsys):
 
 
 def test_a_refused_test_model_starts_no_next_try(client, W, ready, capsys):
-    assert test("memory", sleep=worker(client, W, [((0.2, 1.0, 0.4),)])) == 0  # far too narrow: the check refuses it
+    assert test("memory", sleep=worker(client, W, broken_glb())) == 0
     with Session(get_engine()) as s:
         [asset] = s.scalars(select(Asset)).all()
         assert asset.status == "needs_correction"

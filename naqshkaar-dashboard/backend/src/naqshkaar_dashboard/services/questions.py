@@ -5,8 +5,10 @@
     scene   a room, not a plain background: is it a real photo, and is the product whole?
     set     the product has several pieces, but its size is only the main piece's
 
-A question is asked until a person answers it (`pictures.accept`). While one is open the picture is not used: no job is
-queued from it and it is not published as the product's photo. The picture itself is never changed.
+A question is asked until a person answers it (`pictures.accept`). It stops no job: the automatic run takes a picture
+without questions when there is one, and an open question is written on the model for the person who reviews it. Only a
+picture an AI made is not published as the product's photo before a person said that it is exactly this product. The
+picture itself is never changed.
 """
 
 from __future__ import annotations
@@ -152,24 +154,3 @@ def _another(me: Any, twin: Any, *, first: bool) -> bool:
 
 def open_ones(questions: Iterable[Question]) -> list[Question]:
     return [q for q in questions if not q.answered]
-
-
-def set_is_settled(db: Session, product: Any, picture: ProductPicture | None = None) -> bool:
-    """May a model be made of this product, as far as its pieces go? `picture`: the one it is made from."""
-    if count_pieces(product) < 2:
-        return True
-    rows = [picture] if picture is not None else db.scalars(
-        select(ProductPicture).where(ProductPicture.product_id == product["id"])
-    ).all()  # fmt: skip
-    for row in rows:
-        question = _set_question(product, row.confirmed or {})
-        answer = ((row.confirmed or {}).get("set") or {}).get("answer")
-        if question is not None and question.answered and (picture is not None or answer == "whole_set"):
-            return True
-    return False
-
-
-SET_REFUSED = (
-    "A set of several pieces: the picture shows all of them, but the size is only the main piece's. Say on the review page "
-    "that the picture shows only the main piece, or that the size covers the whole set."
-)

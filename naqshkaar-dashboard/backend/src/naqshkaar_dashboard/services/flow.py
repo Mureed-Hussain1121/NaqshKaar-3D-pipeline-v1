@@ -5,8 +5,8 @@
 `overview` only reads. `run` does everything that needs no person and no GPU, and can be stopped and started at any
 point: it never repeats finished work, never makes a second job while one is waiting, and never undoes a person's choice.
 
-When a model's shape does not fit the listed size, `next_try` decides: another candidate of the same picture, then
-another picture, and when none is left a person is asked to check the listed size.
+Every model that opens goes to a person, whatever the checks found: they are notes (services/assets.py). Only a broken file
+is made once more by itself (`next_try`).
 """
 
 from __future__ import annotations
@@ -91,48 +91,24 @@ def _prepared(f: Facts) -> bool:
 
 
 def next_try(f: Facts) -> Step:
-    """Every model so far was refused by the checks. Another candidate, another picture, or a person?"""
-    s = get_settings()
-    broken = [a for a in f.assets if _same_size(a, f.product) and a.status == "needs_correction" and not _failed(a)]
+    """The files of the last try were broken (assets.REQUIRED): nothing a person could look at. One new try starts by
+    itself; after that the GPU works only when a person asks."""
+    made = [a for a in f.assets if _same_size(a, f.product) and a.status == "needs_correction"]
+    broken = [a for a in made if not _failed(a)]
     if broken:  # nothing was found wrong with the model: the check itself stopped
         return Step("picture_ok", "person", "Press Check again on its page",
                     f"The check of a model stopped: {broken[0].check_error or 'unknown problem'}")  # fmt: skip
-    made = [a for a in f.assets if _same_size(a, f.product) and a.status == "needs_correction"]
-    tried: dict[int | None, int] = defaultdict(int)
-    for asset in made:
-        tried[asset.picture_id] += 1
-    only_shape = bool(made) and all("scale_distortion" in _failed(a) for a in made)
-    last = max(made, key=lambda a: a.created_at)
-    by_id = {p.id: p for p in f.pictures}
-    here = by_id.get(last.picture_id)
     why = "; ".join(sorted({c["label"] for a in made for c in a.checks if c["outcome"] == "fail" and c["required"]}))
     if f.category in flat.FLAT:  # made from its size and photo: another try gives the same model
         return Step("picture_ok", "person", "Correct its corners or cut-out, or choose another picture, then build it again",
-                    f"It was not usable ({why}).")  # fmt: skip
-    by_person = next((p for p in f.pictures if p.chosen and p.chosen_by), None)
-    if by_person is not None and by_person.id not in tried and not f.problems(by_person):
-        return Step("picture_ok", "dashboard", "Try the picture a person chose", todo="queue", picture_id=by_person.id)
-    if here is not None and tried[here.id] < s.candidates and not f.problems(here):
-        return Step("picture_ok", "dashboard", "Make another candidate from the same picture", todo="queue",
-                    picture_id=here.id, seed=100 * tried[here.id] + 1)  # fmt: skip
-    # another picture may show another colour: what a person chose is not swapped for it
-    if len(tried) < s.pictures_to_try and by_person is None:
-        for picture in f.pictures:
-            if picture.id in tried or not picture.listed or picture.error or (picture.score or 0) < s.picture_min_score:
-                continue
-            if questions.open_ones(f.questions.get(picture.id, [])) or pictures.too_small(picture):
-                continue  # only a person can say that it may be used
-            if not picture.cutout_path:
-                return Step("picture_ok", "dashboard", "Cut out the next picture", todo="prepare", picture_id=picture.id)
-            if not f.problems(picture):
-                return Step("picture_ok", "dashboard", "Try the next picture", todo="queue", picture_id=picture.id)
-    if only_shape:
-        worst = min(a.distortion or 0 for a in made)
-        return Step("picture_ok", "person", "Check the listed size on the store's page, then set it (set-dimensions)",
-                    blocker=f"Check the listed size: {len(made)} model(s) from {len(tried)} picture(s) all have another "
-                            f"shape (at best ×{worst:.2f}).")  # fmt: skip
-    return Step("picture_ok", "person", "Choose or correct a picture, then regenerate",
-                blocker=f"No picture has given a usable model yet ({why}).")  # fmt: skip
+                    f"The file was broken ({why}).")  # fmt: skip
+    last = max(made, key=lambda a: a.created_at)
+    here = next((p for p in f.pictures if p.id == last.picture_id and p.cutout_path and not p.error), None)
+    if len({a.job_id for a in made}) < 2 and here is not None:
+        return Step("picture_ok", "dashboard", "Make it once more: the file was broken", todo="queue",
+                    picture_id=here.id, seed=100 * len(made) + 1)  # fmt: skip
+    return Step("picture_ok", "person", "Make it again, or choose another picture first",
+                blocker=f"The file was broken ({why}).")  # fmt: skip
 
 
 def _person_decided(rejected: list[Asset], refused: list[Asset]) -> bool:
@@ -145,11 +121,6 @@ def _person_decided(rejected: list[Asset], refused: list[Asset]) -> bool:
     if newest.job_id is not None and any(a.job_id == newest.job_id for a in rejected):
         return True  # the same try
     return max(a.reviewed_at or a.created_at for a in rejected) >= newest.created_at
-
-
-def _latest_try(models: list[Asset]) -> list[Asset]:
-    newest = max(models, key=lambda a: a.created_at)
-    return [a for a in models if a.job_id == newest.job_id]
 
 
 def decide(f: Facts) -> Step:
@@ -181,9 +152,10 @@ def decide(f: Facts) -> Step:
                     todo="recheck")  # fmt: skip
 
     if best is not None and best.status == "approved":
-        if not best.web_path:
-            return Step("generated", "person", "Press Check again on its page, then approve it",
-                        "It was approved before the light file for the app existed.")  # fmt: skip
+        if not assets.light_is_current(best):
+            return Step("generated", "person", "Make the app version again",
+                        "An older tool made its file for the app: the colours may be wrong." if best.web_path
+                        else "It has no file for the app.")  # fmt: skip
         if f.published_asset == best.id and f.published_sha256 == publish.file_sha256(best):
             return Step("published", "nobody", "Done")
         return Step("reviewed", "person", "Publish it", None)
@@ -207,7 +179,7 @@ def decide(f: Facts) -> Step:
         return Step("size_ok", "person", "Choose the picture of this colour or size", unsure[0].message)
     if chosen is not None and not chosen.cutout_path and not chosen.error:
         return Step("size_ok", "dashboard", "Cut out the chosen picture", todo="prepare", picture_id=chosen.id)
-    why = f.problems(chosen)
+    why = ["No picture can be used."] if chosen is None else pictures.waits(chosen)
 
     refused = [a for a in f.assets if a.status == "needs_correction" and _same_size(a, p)]
     rejected = [a for a in f.assets if a.status == "rejected" and _same_size(a, p)]
@@ -227,9 +199,6 @@ def decide(f: Facts) -> Step:
         return Step("picture_ok", "person", "Regenerate it, or choose another picture first",
                     reason + (f": {last.review_note}" if last.review_note else "."))  # fmt: skip
     if refused:
-        if any(assets.only_its_colours(a) for a in _latest_try(refused)):
-            return Step("generated", "person", "Compare its corrected colours with the photo: use them, or regenerate",
-                        "Only its colours were refused.")  # fmt: skip
         return next_try(f)
     if f.category in flat.FLAT:
         return Step("picture_ok", "dashboard", "Build it from its size and photo", todo="flat", picture_id=chosen.id)

@@ -103,10 +103,18 @@ def test_a_good_model_is_fitted_to_the_product_and_waits_for_review(client, A, W
     assert detail["status"] == "succeeded"
 
 
-def test_a_model_whose_shape_does_not_match_needs_correction(client, A, W, make_product):
+def test_a_model_whose_shape_does_not_match_goes_to_review_and_says_what_the_app_will_do(client, A, W, make_product):
     product = make_product(width=200, depth=90, height=85)  # a long sofa ...
     asset = checked(upload(client, A, W, product, box_glb((0.5, 1.0, 0.5))))  # ... given a tall pole
-    assert asset.status == "needs_correction" and outcomes(asset)["scale_distortion"] == "fail"
+    assert asset.status == "in_review" and outcomes(asset)["scale_distortion"] == "warn"
+    [note] = [n for n in assets.notes(asset) if n["code"] == "scale_distortion"]
+    assert assets.BOX_NOTE in note["message"]
+    # the app compares the file's box with the listed size: its file must not hide the difference
+    light = (get_settings().data_dir / asset.web_path).read_bytes()
+    w, h, d = np.ptp(bounds_of(light), axis=0)
+    assert w / h == pytest.approx(0.5) and h == pytest.approx(d * 2)  # its own proportions, evenly scaled
+    fitted = (get_settings().data_dir / asset.fit_path).read_bytes()
+    assert np.allclose(np.ptp(bounds_of(fitted), axis=0), [2.0, 0.85, 0.9], atol=1e-6)
 
 
 def test_a_product_without_a_size_cannot_pass(client, A, W, make_product):

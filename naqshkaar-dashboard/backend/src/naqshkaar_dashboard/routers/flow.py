@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 from fastapi.responses import FileResponse
 from PIL import Image
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from naqshkaar_dashboard import cutout, flat, serializers
@@ -17,7 +16,7 @@ from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import get_db, get_engine
 from naqshkaar_dashboard.deps import require_admin, storage_dep
 from naqshkaar_dashboard.models import MAX_CANDIDATES, ApiKey, Asset, ProductPicture
-from naqshkaar_dashboard.services import assets, catalogue, flow, jobs, pictures, questions
+from naqshkaar_dashboard.services import assets, catalogue, flow, jobs, make, pictures, questions
 from naqshkaar_dashboard.storage import Storage
 
 router = APIRouter(prefix="/api", tags=["flow"], dependencies=[Depends(require_admin)])
@@ -183,33 +182,24 @@ def regenerate(
     body: Regenerate | None = None,
     db: Session = Depends(get_db),
     storage: Storage = Depends(storage_dep),
+    key: ApiKey = Depends(require_admin),
 ):
     """A new try from the chosen (or given) picture. A rug, mirror or picture is built here at once."""
     wanted = body or Regenerate()
-    product = jobs.get_product(db, product_id)
-    if product is None:
+    if jobs.get_product(db, product_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such product")
     picture = _picture(db, wanted.picture_id) if wanted.picture_id else pictures.chosen(db, product_id)
     if picture is None or picture.product_id != product_id:
         raise HTTPException(409, "Choose a picture of this product first")
     try:
-        if jobs.category_slug(db, product["category_id"]) in flat.FLAT:
-            asset = flow.build_flat(db, storage, picture)
-            answer = {"asset_id": str(asset.id), "job_id": None}
-        else:
-            made = db.scalars(select(Asset).where(Asset.product_id == product_id)).all()
-            params = {"seed": 100 * len(made) + 1, **wanted.params}  # never the same model again
-            job = jobs.create_picture_job(
-                db, storage, picture=picture, engine_code=wanted.engine or get_settings().default_engine,
-                candidates=wanted.candidates, params=params, priority=wanted.priority, note="Asked for by a person",
-            )  # fmt: skip
-            answer = {"asset_id": None, "job_id": str(job.id)}
+        made = make.ask(
+            db, storage, product_id=product_id, picture_ids=[picture.id], engine_code=wanted.engine or get_settings().default_engine,
+            candidates=wanted.candidates, params=wanted.params, priority=wanted.priority, by=key.name,
+        )  # fmt: skip
     except jobs.JobError as exc:
         raise _refuse(exc) from exc
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
     db.commit()
-    return answer
+    return made.as_json()
 
 
 @router.get("/review")

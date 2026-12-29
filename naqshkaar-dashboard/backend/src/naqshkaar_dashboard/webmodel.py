@@ -9,9 +9,11 @@ import json
 import shutil
 import subprocess
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from naqshkaar_dashboard import mesh
 from naqshkaar_dashboard.config import get_settings
 
 
@@ -26,6 +28,22 @@ def missing() -> str | None:
     if not (get_settings().webmodel_dir / "node_modules").is_dir():
         return "The model tool is not installed: run `npm ci` in naqshkaar-dashboard/webmodel. Models wait until then."
     return None
+
+
+def version() -> str:
+    """The version of the tool in webmodel/. A light file of any other version is made again before it is used."""
+    return _version(str(get_settings().webmodel_dir / "package.json"))
+
+
+@lru_cache
+def _version(package: str) -> str:
+    return json.loads(Path(package).read_text(encoding="utf-8"))["version"]
+
+
+def made_with(data: bytes) -> str | None:
+    """Which version of the tool made this light file, as the file says itself."""
+    extras = (mesh.read_glb(data)[0].get("asset") or {}).get("extras")
+    return extras.get("naqshkaar_light") if isinstance(extras, dict) else None
 
 
 def build(data: bytes) -> tuple[bytes, dict[str, Any]]:

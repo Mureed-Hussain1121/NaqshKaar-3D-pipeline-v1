@@ -3,6 +3,9 @@
 //   node web.mjs web    IN OUT [--triangles 90000] [--texture 2048] [--surface 1024] [--quality 98] [--uvbits 12]
 //   node web.mjs decode IN OUT       the same model without compression, so Python can measure it
 //
+// The light file says which version of this tool made it (`asset.extras`, the version of package.json): a file of an
+// older version is made again, never used. Raise the version whenever the light file would look different.
+//
 // Prints one JSON line: triangles, size, the box, the textures and how much fine detail the colour kept, of the file it
 // wrote, read back from disk.
 //
@@ -19,6 +22,9 @@ import draco3d from 'draco3dgltf';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
 
+export const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
+
+sharp.cache(false); // one model per process: nothing is ever read twice, and the memory is needed
 const DETAIL = 0.9; // the share of the colour's fine detail the light file must keep
 const LARGEST_COLOUR = 4 * 1024 ** 2; // bytes: a colour texture never grows beyond this to keep more
 
@@ -81,6 +87,8 @@ async function makeLight(doc, { triangles, texture, surface, quality, uvbits }) 
   }
   const detail = await lightTextures(doc, texture, surface, quality);
   await doc.transform(prune());
+  const about = doc.getRoot().getAsset();
+  about.extras = { ...about.extras, naqshkaar_light: VERSION };
   doc.createExtension(EXTTextureWebP).setRequired(true);
   doc.createExtension(KHRDracoMeshCompression).setRequired(true).setEncoderOptions({
     method: KHRDracoMeshCompression.EncoderMethod.EDGEBREAKER,
@@ -90,6 +98,27 @@ async function makeLight(doc, { triangles, texture, surface, quality, uvbits }) 
     quantizationVolume: 'scene',
   });
   return detail;
+}
+
+/**
+ * The picture's own pixels, at most `side` large: { data, raw } for `sharp(data, { raw })`.
+ *
+ * Transparency goes in a step of its own, before the resizing, when it means nothing (`solid`). And only width, height
+ * and channels are passed on: sharp's `info` also says `premultiplied`, and a picture opened again with that divides red
+ * and green by its last channel. That made every brown sofa yellow (2026-12-21).
+ */
+export async function pixels(image, side, solid) {
+  let picture = sharp(image);
+  if (solid && (await sharp(image).metadata()).hasAlpha) {
+    const { data, info } = await picture.removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    picture = sharp(data, { raw: { width: info.width, height: info.height, channels: info.channels } });
+  }
+  const { data, info } = await picture
+    .resize(side, side, { fit: 'inside', withoutEnlargement: true })
+    .toColourspace('srgb')
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  return { data, raw: { width: info.width, height: info.height, channels: info.channels } };
 }
 
 /** The fine detail of a picture: how far each pixel is from the mean of its four neighbours. */
@@ -141,11 +170,8 @@ async function lightTextures(doc, side, surface, quality) {
     }
     // An opaque file may still carry see-through pixels: they mean nothing, and resizing would blacken their colour.
     const solid = t.listParents().every((m) => m.propertyType !== 'Material' || m.getAlphaMode() === 'OPAQUE');
-    const raw = await (solid ? sharp(t.getImage()).removeAlpha() : sharp(t.getImage()))
-      .resize(most, most, { fit: 'inside', withoutEnlargement: true })
-      .raw()
-      .toBuffer({ resolveWithObject: true });
-    const open = () => sharp(raw.data, { raw: raw.info });
+    const { data, raw } = await pixels(t.getImage(), most, solid);
+    const open = () => sharp(data, { raw });
     const encode = (options) => open().webp({ smartSubsample: true, effort: 4, exact: true, ...options }).toBuffer();
     const first = slots.includes('normalTexture') ? Math.max(quality, 92) : quality;
     let image = await encode({ quality: first });
@@ -201,6 +227,7 @@ export async function run(mode, source, target, options = {}) {
     bytes: statSync(target).size,
     min,
     max,
+    version: back.getRoot().getAsset().extras?.naqshkaar_light ?? null,
     detail_kept: detail === null ? null : Math.round(detail * 1000) / 1000,
     textures: back.getRoot().listTextures().map((t) => ({ slot: t.getName() || null, type: t.getMimeType(), size: t.getSize() })),
     extensions: back.getRoot().listExtensionsUsed().map((e) => e.extensionName),

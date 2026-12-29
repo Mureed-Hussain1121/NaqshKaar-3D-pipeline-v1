@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from helpers import WORKER, claim
+from helpers import WORKER, broken_glb, claim, stamped
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import get_engine
 from naqshkaar_dashboard.models import Asset, GenerationJob
@@ -48,7 +48,8 @@ def finish(client, W, *models):
     """The worker takes the waiting job and sends these models; they are checked and the next try is started."""
     job = claim(client, W, WORKER2)
     for number, extents in enumerate(models):
-        assert send(client, W, job, number, box_glb(extents)).status_code == 200
+        data = extents if isinstance(extents, bytes) else box_glb(extents)
+        assert send(client, W, job, number, data).status_code == 200
     assert complete(client, W, job).status_code == 200
     assets.check_pending(get_engine(), get_storage())
     flow.after_checks(get_engine(), get_storage())
@@ -85,7 +86,7 @@ def test_each_candidate_is_stored_once_and_the_best_is_shown_first(client, A, W,
     assert first["asset_id"] == again["asset_id"] and first["status"] == "running"
     assert send(client, W, job, 0, better).status_code == 409  # another file under the same number
     assert send(client, W, job, 2, better).status_code == 422  # only two were asked for
-    assert send(client, W, job, 1, better, web=better).status_code == 200
+    assert send(client, W, job, 1, better, web=stamped(better)).status_code == 200
     assets.check_pending(get_engine(), get_storage())  # checked while the job is still open
     assert complete(client, W, job).json() == {"status": "succeeded", "candidates": 2}
     detail = client.get(f"/api/jobs/{job['job_id']}", headers=A).json()
@@ -123,10 +124,10 @@ def test_an_old_worker_can_take_a_new_job(client, W, shop, make_product):  # noq
 @pytest.mark.parametrize(("fault", "statuses", "code"), [
     (None, ["in_review", "in_review"], None),
     ("stretch", ["in_review", "in_review"], "scale_distortion"),
-    ("wrong_shape_first", ["in_review", "needs_correction"], "scale_distortion"),
+    ("wrong_shape_first", ["in_review", "in_review"], "scale_distortion"),
     ("metal", ["in_review", "in_review"], "metallic"),
-    ("floating", ["needs_correction", "needs_correction"], "loose_pieces"),
-    ("black", ["needs_correction", "needs_correction"], "colour_match"),
+    ("floating", ["in_review", "in_review"], "loose_pieces"),
+    ("black", ["in_review", "in_review"], "colour_match"),
     ("fail_first", ["in_review"], None),
 ])  # fmt: skip
 def test_the_real_worker_with_the_mock_engine_exercises_every_path(
@@ -154,7 +155,7 @@ def test_the_real_worker_with_the_mock_engine_exercises_every_path(
         assert [a.status for a in found] == statuses, [[c for c in a.checks if c["outcome"] != "pass"] for a in found]
         if code:
             outcome = {c["code"]: c["outcome"] for c in found[-1].checks}[code]
-            assert outcome == ("fail" if statuses[-1] == "needs_correction" else "warn")
+            assert outcome == "warn"  # a note for the person who reviews
         assert found[0].runtime_meta["worker_version"].startswith("2.")
         if fault is None:  # one unit across as it comes out, the listed size once fitted
             assert found[0].fitted_extents_m["width"] == pytest.approx(1.194, abs=0.001)
@@ -197,41 +198,52 @@ def test_a_stretch_between_the_limits_needs_the_reviewer_to_compare_both_shapes(
     url = f"/api/assets/{stretched['id']}/review"
     refused = client.post(url, headers=A, json={"decision": "approve"})
     assert refused.status_code == 409 and "Compare both shapes" in refused.json()["detail"]
-    assert client.post(url, headers=A, json={"decision": "approve", "stretch_ok": True, "front_ok": True}).json()["status"] == "approved"
+    assert client.post(url, headers=A, json={"decision": "approve", "stretch_ok": True, "front_ok": True, "notes_ok": True}).json()["status"] == "approved"
     with Session(get_engine()) as s:
         assert s.get(Asset, stretched["id"]).stretch_confirmed_by == "test admin"
 
 
-def test_1_15_is_still_looked_at_and_more_is_refused(client, W, shop, make_product):  # noqa: F811
+def test_1_15_is_shown_by_the_app_and_more_is_said_to_be_a_box(client, W, shop, make_product):  # noqa: F811
     product = make_product(width=100, depth=60, height=60, pictures=("plain.jpg",))
     run(shop, product)
     finish(client, W, (1.15, 0.6, 0.6), (1.16, 0.6, 0.6))
     with Session(get_engine()) as s:
-        assert {a.candidate: a.status for a in s.query(Asset)} == {0: "in_review", 1: "needs_correction"}
+        first, second = s.query(Asset).order_by(Asset.candidate)
+        assert first.status == second.status == "in_review"
+        said = [next(c for c in a.checks if c["code"] == "scale_distortion") for a in (first, second)]
+        assert [c["outcome"] for c in said] == ["warn", "warn"]
+        assert assets.BOX_NOTE not in said[0]["message"] and assets.BOX_NOTE in said[1]["message"]
 
 
-def test_another_candidate_then_another_picture_then_a_person_checks_the_size(client, A, W, db, shop, make_product):  # noqa: F811
-    product = make_product(width=200, depth=90, height=85, pictures=("plain.jpg", "plain2.jpg"))
+def test_a_broken_file_is_made_once_more_and_then_a_person_is_asked(client, W, shop, make_product):  # noqa: F811
+    product = make_product(pictures=("plain.jpg", "plain2.jpg"))
     run(shop, product)
-    wrong = (0.5, 1.0, 0.5)
-    first = finish(client, W, wrong)  # only one of its two candidates arrived
+    first = finish(client, W, broken_glb())  # only one of its two candidates arrived
     with Session(get_engine()) as s:
         waiting = s.query(GenerationJob).filter_by(status="queued").one()
         assert waiting.picture_id == s.get(GenerationJob, first["job_id"]).picture_id and waiting.params["seed"] == 101
-        same = waiting.picture_id
-    finish(client, W, wrong, wrong)
-    with Session(get_engine()) as s:
-        waiting = s.query(GenerationJob).filter_by(status="queued").one()
-        assert waiting.picture_id != same  # the other picture
-    finish(client, W, wrong, wrong)
+    finish(client, W, broken_glb(), broken_glb())
     now = step(product)
-    assert now.who == "person" and now.blocker.startswith("Check the listed size")
-    assert run(shop, product).queued == 0  # it does not go round in circles
-    # the size on the page was read wrongly: once corrected, everything starts again for the new size
+    assert now.who == "person" and "The file was broken (File opens)" in now.blocker
+    assert run(shop, product).queued == 0 and flow.after_checks(get_engine(), get_storage()) == 0
+
+
+def test_a_wrong_shape_asks_a_person_and_never_the_gpu_and_a_corrected_size_fits_it_again(client, W, db, shop, make_product):  # noqa: F811
+    product = make_product(width=200, depth=90, height=85, pictures=("plain.jpg", "plain2.jpg"))
+    run(shop, product)
+    wrong = (0.5, 1.0, 0.5)
+    finish(client, W, wrong, wrong)
+    assert step(product).action == "Review it"
+    assert run(shop, product).queued == 0
+    with Session(get_engine()) as s:
+        assert s.query(GenerationJob).count() == 1  # nothing was tried by itself
+    # the size on the page was read wrongly: once corrected, the same models are fitted to the new size
     with db.begin() as conn:
         conn.execute(text("UPDATE public.products SET width_cm = 50, depth_cm = 50, height_cm = 100"))
     assert run(shop, product).stale == 1
     assert step(product).action == "Review it"
+    with Session(get_engine()) as s:
+        assert all(a.distortion == pytest.approx(1.0, abs=0.01) for a in s.query(Asset))
 
 
 # ---------------------------------------------------------------- the flow
@@ -249,7 +261,7 @@ def test_every_stage_is_shown_with_what_blocks_it_and_who_is_next(client, A, W, 
     assert (step(product).stage, step(product).action) == ("generated", "Review it")
     [item] = client.get("/api/review", headers=A).json()["items"]
     client.post(f"/api/assets/{item['candidates'][0]['id']}/review", headers=A,
-                json={"decision": "approve", "front_ok": True})
+                json={"decision": "approve", "front_ok": True, "notes_ok": True})
     assert (step(product).stage, step(product).action) == ("reviewed", "Publish it")
     body = client.get("/api/flow", headers=A).json()
     assert {s["code"]: s["here"] for s in body["stages"]}["reviewed"] == 1 and body["items"][0]["who"] == "person"
@@ -285,7 +297,7 @@ def test_running_again_repeats_nothing_and_loses_nothing(client, A, W, db, shop,
     finish(client, W, GOOD, GOOD)
     [item] = client.get("/api/review", headers=A).json()["items"]
     client.post(f"/api/assets/{item['candidates'][0]['id']}/review", headers=A,
-                json={"decision": "approve", "front_ok": True})
+                json={"decision": "approve", "front_ok": True, "notes_ok": True})
     with db.begin() as conn:  # a new price and sold out: no new model
         conn.execute(text("UPDATE public.products SET price = 900, in_stock = true"))
     done = run(shop, product, remover)

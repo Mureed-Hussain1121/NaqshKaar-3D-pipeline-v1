@@ -11,8 +11,8 @@ from sqlalchemy.orm import Session
 
 from naqshkaar_dashboard import cutout
 from naqshkaar_dashboard.db import get_engine
-from naqshkaar_dashboard.models import ProductPicture
-from naqshkaar_dashboard.services import choose, flow, jobs, pictures, questions, sheet
+from naqshkaar_dashboard.models import Asset, ProductPicture
+from naqshkaar_dashboard.services import assets, choose, flow, jobs, pictures, questions, sheet
 from naqshkaar_dashboard.storage import get_storage
 from test_pictures import FakeRemover, photo, prepare, shop  # noqa: F401 - a fixture
 from test_publish import approved_model, supa  # noqa: F401 - a fixture
@@ -58,38 +58,42 @@ def queue_it(product, **extra):
 # ---------------------------------------------------------------- sets
 
 
-def test_a_set_is_not_queued_while_its_size_is_only_the_main_pieces(client, A, db, shop, make_product):  # noqa: F811
+def notes_of_a_model(client, W) -> dict[str, str]:
+    """The worker makes the waiting job; what is written on the model about its picture."""
+    from test_protocol_v2 import GOOD, finish
+
+    job = finish(client, W, GOOD)
+    with Session(get_engine()) as s:
+        asset = s.query(Asset).filter_by(job_id=job["job_id"]).one()
+        assert asset.status == "in_review"
+        return {n["code"]: n["message"] for n in assets.notes(asset) if n["code"].startswith("picture_")}
+
+
+def test_a_set_is_made_and_the_question_stands_on_the_model(client, A, W, db, shop, make_product):  # noqa: F811
     product = make_product(title="King Bed & 2 Side Tables", pictures=("plain.jpg",))
     change(db, product, components=BED_SET)
     prepare(db, shop, product)
-    answers = [
-        client.post(f"/api/products/{product['id']}/regenerate", headers=A, json={"engine": "mock"}),
-        client.post("/api/jobs", headers=A,
-                    json={"product_id": product["id"], "engine": "mock", "image_ids": product["image_ids"]}),
-    ]  # fmt: skip
-    assert [a.status_code for a in answers] == [409, 409]
-    assert "only the main piece's" in answers[1].json()["detail"]
-    with db.connect() as conn:
-        assert conn.execute(text("SELECT count(*) FROM studio.generation_jobs")).scalar() == 0
+    answer = client.post(f"/api/products/{product['id']}/regenerate", headers=A, json={"engine": "mock"})
+    assert answer.status_code == 201 and answer.json()["job_id"]
+    assert "set of 3 pieces" in notes_of_a_model(client, W)["picture_set"]
 
 
-def test_a_set_waits_for_a_person_who_says_what_the_picture_or_the_size_covers(client, A, db, shop, make_product):  # noqa: F811
+def test_a_person_can_say_what_the_picture_or_the_size_of_a_set_covers(client, A, W, db, shop, make_product):  # noqa: F811
     product = make_product(pictures=("plain.jpg",))
     change(db, product, components=BED_SET)
     picture_id = prepare(db, shop, product)
     with Session(db) as s:
         step = flow.decide(flow.load(s, [product["id"]])[0])
-    assert (step.who, step.todo) == ("person", None) and "set of 3 pieces" in step.blocker
+    assert (step.who, step.todo) == ("dashboard", "queue")  # the question stops nothing
     path = f"/api/pictures/{picture_id}/accept"
     assert client.post(path, headers=A).status_code == 409  # "it is good" is no answer to this question
     done = client.post(path, headers=A, json={"set_answer": "whole_set"}).json()
     assert done["problems"] == [] and not done["asks_about_set"]
-    assert queue_it(product)
-    change(db, product, width_cm=250)  # they looked at another size
-    with pytest.raises(jobs.JobError, match="set of several pieces"):
-        queue_it(product)
+    assert queue_it(product) and "picture_set" not in notes_of_a_model(client, W)
+    change(db, product, width_cm=122)  # they looked at another size
+    assert asks(product) == ["set"]
     client.post(path, headers=A, json={"set_answer": "main_part"})
-    assert queue_it(product)  # true of the picture, whatever the size is
+    assert asks(product) == []  # true of the picture, whatever the size is
 
 
 def test_two_equal_chairs_are_a_set_and_one_sofa_with_one_part_is_not(db, shop, make_product):  # noqa: F811
@@ -101,7 +105,7 @@ def test_two_equal_chairs_are_a_set_and_one_sofa_with_one_part_is_not(db, shop, 
     assert asks(pair) == ["set"] and asks(single) == []
 
 
-def test_running_a_job_again_asks_the_same_question(db, shop, make_product):  # noqa: F811
+def test_a_job_can_run_again_whatever_was_learned_about_the_product(db, shop, make_product):  # noqa: F811
     product = make_product(pictures=("plain.jpg",))
     prepare(db, shop, product)
     job_id = queue_it(product)
@@ -109,8 +113,7 @@ def test_running_a_job_again_asks_the_same_question(db, shop, make_product):  # 
     with Session(db) as s:
         job = s.get(jobs.GenerationJob, job_id)
         jobs.cancel_job(job)
-        with pytest.raises(jobs.JobError, match="set of several pieces"):
-            jobs.retry_job(s, job)
+        assert jobs.retry_job(s, get_storage(), job).status == "queued"
 
 
 # ---------------------------------------------------------------- AI pictures
@@ -124,18 +127,33 @@ def test_an_ai_picture_is_never_chosen_while_a_real_one_exists(db, shop, make_pr
 
 
 @pytest.mark.parametrize("ai", ["named", "probable"])
-def test_a_product_with_only_ai_pictures_waits_until_a_person_accepts_one(client, A, db, shop, make_product, ai):  # noqa: F811
-    product = make_product(pictures=("plain.jpg",))
+def test_a_model_from_an_ai_picture_is_approved_only_when_it_is_exactly_this_product(client, A, W, db, shop, make_product, ai):  # noqa: F811
+    product = make_product(pictures=("plain.jpg",))  # it has no real photo
     mark(db, "plain.jpg", ai)
-    picture_id = prepare(db, shop, product)
-    with Session(db) as s:
-        step = flow.decide(flow.load(s, [product["id"]])[0])
-    assert step.who == "person" and "An AI" in step.blocker
-    with pytest.raises(jobs.JobError, match="An AI"):
-        queue_it(product)
-    shown = client.post(f"/api/pictures/{picture_id}/accept", headers=A).json()
-    assert shown["ai_mark"] == ai and shown["problems"] == []
+    prepare(db, shop, product)
     assert queue_it(product)
+    assert "An AI" in notes_of_a_model(client, W)["picture_ai"]
+    [item] = client.get("/api/review", headers=A).json()["items"]
+    url = f"/api/assets/{item['candidates'][0]['id']}/review"
+    body = {"decision": "approve", "front_ok": True, "notes_ok": True}
+    refused = client.post(url, headers=A, json=body)
+    assert refused.status_code == 409 and "exactly this product" in refused.json()["detail"]
+    done = client.post(url, headers=A, json={**body, "product_ok": True}).json()
+    assert done["status"] == "approved" and done["approved_with"]["exactly_this_product"] is True
+    [shown] = client.get(f"/api/products/{product['id']}/pictures", headers=A).json()
+    assert shown["ai_mark"] == ai and shown["problems"] == []  # answered for the picture too
+
+
+def test_approving_with_notes_shows_them_once_and_keeps_who_did_it(client, A, W, make_product):
+    from test_publish import checked_model
+
+    asset_id = checked_model(client, A, W, make_product())
+    url = f"/api/assets/{asset_id}/review"
+    asked = client.post(url, headers=A, json={"decision": "approve", "front_ok": True})
+    assert asked.status_code == 409 and asked.json()["detail"].startswith("Approve anyway?")
+    done = client.post(url, headers=A, json={"decision": "approve", "front_ok": True, "notes_ok": True}).json()
+    assert done["approved_with"]["by"] == "test admin" and done["approved_with"]["at"]
+    assert "texture" in [n["code"] for n in done["approved_with"]["notes"]]
 
 
 def test_a_corrected_outline_does_not_make_an_ai_picture_a_photo(client, A, db, shop, make_product):  # noqa: F811
@@ -196,13 +214,12 @@ def two_of_a_line(db, shop, make_product, *, width=None, pictures_=("plain.jpg",
 
 
 @pytest.mark.parametrize("width", [200, None])  # two sizes; two colours of one size
-def test_a_picture_two_sizes_or_colours_share_waits_for_a_person(client, A, db, shop, make_product, width):  # noqa: F811
+def test_a_picture_two_sizes_or_colours_share_can_be_answered_for_one_of_them_only(client, A, db, shop, make_product, width):  # noqa: F811
     one, two = two_of_a_line(db, shop, make_product, width=width)
     assert asks(one) == asks(two) == ["shared"]
-    with pytest.raises(jobs.JobError, match="Anniston Sofa"):
-        queue_it(one)
+    assert queue_it(one)  # a question, not a reason to stop
     accept = lambda p: client.post(f"/api/pictures/{chosen(p).id}/accept", headers=A)  # noqa: E731
-    assert accept(one).json()["problems"] == [] and queue_it(one)
+    assert accept(one).json()["problems"] == []
     refused = accept(two)  # it cannot show both
     assert refused.status_code == 409 and "Billy 2 Seater Sofa" in refused.json()["detail"]
     assert asks(two) == ["shared"]

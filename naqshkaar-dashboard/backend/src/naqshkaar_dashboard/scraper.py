@@ -1,8 +1,13 @@
 """The contract with the catalogue scraper: what the dashboard reads from its tables.
 
 The scraper owns schema `public` (stores, categories, products, product_images). The dashboard only
-READS these tables, with one exception reserved by the scraper itself (its SKILL.md section 12): the
-3D side writes `products.model3d_url`, `products.model_status` and `products.needs_model_refresh`.
+READS these tables, with two exceptions the scraper knows about (its docs/data_dictionary.md):
+  * the 3D side writes `products.model3d_url`, `products.model_status` and `products.needs_model_refresh`;
+  * products a person adds here are rows of one extra store, `own`. The scraper never reads, changes or switches off
+    rows of that store.
+
+What a person changes about a store's product never touches the store's row: it is kept in `studio.product_edits`. Read
+products through `catalogue`, the view that lays the changes over the store's data; `products` is only for writing.
 
 Every column the dashboard depends on is declared here, and nowhere else. `verify_contract()` checks
 the real database still has them, so a scraper change that would break the dashboard shows up as one
@@ -34,7 +39,10 @@ stores = Table(
     Column("id", Integer, primary_key=True),
     Column("slug", Text),
     Column("name", Text),
+    Column("base_url", Text),
 )
+
+OWN_STORE = "own"  # products added by hand: see the top of this file
 
 categories = Table(
     "categories",
@@ -52,6 +60,7 @@ products = Table(
     Column("id", BigInteger, primary_key=True),
     Column("store_id", Integer),
     Column("source_product_id", Text),
+    Column("source_url", Text),
     Column("line_id", Text),  # groups the colours and sizes of one product (scraper migration 0005)
     Column("variant_label", Text),
     Column("components", JSONB),  # the parts of a set
@@ -96,6 +105,22 @@ product_images = Table(
     Column("width_px", Integer),  # as the store states it; may be empty
     Column("height_px", Integer),
     Column("ai_mark", Text),  # named | probable (scraper migration 0007)
+)
+
+_WRITTEN_ONLY = {"source_url"}  # needed to add a product, not part of the view
+
+# studio.products (migration 0010): every product as the dashboard sees it, with a person's changes laid over the
+# store's data. Everything that reads products reads this.
+catalogue = Table(
+    "products",
+    MetaData(schema="studio"),
+    *(Column(c.name, c.type, primary_key=c.primary_key) for c in products.columns if c.name not in _WRITTEN_ONLY),
+    Column("retailer", Text),  # the store's name; for a product added by hand the one a person gave
+    Column("store_slug", Text),
+    Column("price_checked_at", DateTime(timezone=True)),
+    Column("edited", Boolean),
+    Column("edit_version", Integer),
+    Column("deleted_at", DateTime(timezone=True)),
 )
 
 CONTRACT_TABLES = (stores, categories, products, product_images)

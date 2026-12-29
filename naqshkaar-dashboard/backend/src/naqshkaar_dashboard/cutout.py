@@ -278,6 +278,10 @@ class CutoutModelMissing(Exception):
     pass
 
 
+class OutOfMemory(RuntimeError):
+    """The remover's process ran out of memory: not the picture's fault, so it is tried again when there is some."""
+
+
 @dataclass
 class BiRefNet:
     """Runs `python -m naqshkaar_dashboard.birefnet` so the memory is free again afterwards."""
@@ -314,7 +318,7 @@ class BiRefNet:
                 )  # fmt: skip
             if not all(t.is_file() for t in targets):
                 if "bad allocation" in done.stderr or "Failed to allocate" in done.stderr:
-                    raise RuntimeError("the background remover ran out of memory (it needs about 5 GB): close other programs and run it again")
+                    raise OutOfMemory("the background remover ran out of memory (it needs about 5 GB): close other programs and run it again")
                 raise RuntimeError(f"the background remover stopped: {(done.stderr or done.stdout)[-600:]}")
             masks = []
             for target in targets:

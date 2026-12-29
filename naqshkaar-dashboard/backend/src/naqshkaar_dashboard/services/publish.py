@@ -38,7 +38,7 @@ from naqshkaar_dashboard import images, scraper
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import Asset, ProductPicture, Publication
 from naqshkaar_dashboard.services import app_check, pictures
-from naqshkaar_dashboard.services.assets import _dims_changed
+from naqshkaar_dashboard.services.assets import _dims_changed, light_is_current
 from naqshkaar_dashboard.services.jobs import category_slug, get_product, now_utc
 from naqshkaar_dashboard.storage import Storage
 from naqshkaar_dashboard.supabase import Supabase, SupabaseError
@@ -205,7 +205,9 @@ def blockers(db: Session, storage: Storage, product_id: int) -> tuple[list[str],
     elif _dims_changed(db, asset):
         reasons.append("The size changed after the model was approved: check the model again.")
     elif not asset.web_path or not storage.exists(asset.web_path):
-        reasons.append("The light model file is missing: press Check again on the product's page, then approve it.")
+        reasons.append("The model has no file for the app: press “Make the app version again”.")
+    elif not light_is_current(asset):
+        reasons.append("An older tool made the app version, and its colours may be wrong: press “Make the app version again”.")
     category = category_slug(db, product["category_id"])
     reasons += [i.message for i in product_issues(product, category, pictures.all_of(db, product_id))]
     why = product_photo(db, product_id)[2]

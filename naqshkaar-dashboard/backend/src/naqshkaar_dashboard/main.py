@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from sqlalchemy.exc import SQLAlchemyError
 
-from naqshkaar_dashboard import __version__, scraper
+from naqshkaar_dashboard import __version__, machine, scraper
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import get_engine, session_scope
 from naqshkaar_dashboard.routers import catalogue as catalogue_router
@@ -19,8 +19,9 @@ from naqshkaar_dashboard.routers import flow as flow_router
 from naqshkaar_dashboard.routers import jobs as jobs_router
 from naqshkaar_dashboard.routers import models as models_router
 from naqshkaar_dashboard.routers import session as session_router
+from naqshkaar_dashboard.routers import tasks as tasks_router
 from naqshkaar_dashboard.routers import worker as worker_router
-from naqshkaar_dashboard.services import assets, flow, jobs
+from naqshkaar_dashboard.services import assets, flow, jobs, make, tasks  # noqa: F401 - make adds its tasks
 from naqshkaar_dashboard.storage import get_storage
 
 log = logging.getLogger("naqshkaar_dashboard")
@@ -37,7 +38,12 @@ def sweep_stale_jobs() -> int:
 
 
 def check_new_models() -> int:
-    checked = assets.check_pending(get_engine(), get_storage())
+    if not machine.HEAVY.acquire(blocking=False):
+        return 0  # a task is cutting out or making a file: one heavy thing at a time
+    try:
+        checked = assets.check_pending(get_engine(), get_storage(), limit=1)
+    finally:
+        machine.HEAVY.release()
     if checked:
         flow.after_checks(get_engine(), get_storage())
     return checked
@@ -73,7 +79,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         log.error("cannot reach the database: %s", str(exc).splitlines()[0])
     interval = get_settings().housekeeping_seconds
     task = asyncio.create_task(_housekeeping(interval)) if interval > 0 else None
+    runner = tasks.Runner(get_engine(), get_storage()) if interval > 0 else None
+    if runner:
+        runner.start()
     yield
+    if runner:
+        runner.stopping.set()
     if task:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -88,6 +99,7 @@ def create_app() -> FastAPI:
     app.include_router(flow_router.router)
     app.include_router(jobs_router.router)
     app.include_router(models_router.router)
+    app.include_router(tasks_router.router)
 
     @app.get("/api/health", tags=["meta"])
     def health():

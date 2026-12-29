@@ -40,13 +40,14 @@ class Settings(BaseSettings):
 
     # Checking generated models (services/assets.py)
     distortion_warn: float = 1.08  # stretched more than this: a person compares both shapes first
-    distortion_fail: float = 1.15  # more than this: refused; another candidate or picture is tried
+    distortion_fail: float = 1.15  # more than this: the app shows a box, whoever approves the model (its own rule)
+    # From here to the light file: notes for the person who reviews, never a reason to refuse a model
     colour_warn: float = 12.0  # distance in Lab between the model's colours and the photo's
     colour_fail: float = 35.0
     black_fail: float = 0.4  # this much more black paint on the model than in the photo
     sharpness_warn: float = 0.2
     loose_warn: float = 0.003  # share of the surface in pieces that touch nothing
-    loose_fail: float = 0.05
+    loose_fail: float = 0.05  # said in stronger words
     photo_match_warn: float = 0.8  # outline covers less of the photo's than this: a person looks closer
     paint_match_min: float = 0.85  # and from here on a correction of the paint may be offered
     metal_share_fix: float = 0.25  # more metal than this on a product that is not metal: taken away
@@ -68,9 +69,9 @@ class Settings(BaseSettings):
     cutout_model: Path = BACKEND_ROOT / "data" / "models" / "birefnet-lite.onnx"
     cutouts_per_product: int = 2  # about 35 s each on a laptop
     pictures_per_product: int = 20  # looked at per product: all of them, in practice
+    cutout_free_gb: float = 2.5  # memory that must be free before the remover starts; it takes up to 5 GB with the page file
+    light_free_gb: float = 0.7  # and before a file for the app is made or a model is checked by a task
     candidates: int = 2  # models made per job; the best one is shown first
-    pictures_to_try: int = 3  # when no candidate fits, before a person is asked
-    picture_min_score: float = 35.0  # a worse picture is not tried by itself
     default_engine: str = "trellis2"
     checking_stuck_minutes: int = 10  # a check that never finished (crash) is tried again
 

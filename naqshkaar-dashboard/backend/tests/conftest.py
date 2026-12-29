@@ -30,7 +30,7 @@ from naqshkaar_dashboard.security import display_prefix, generate_key, hash_key
 
 STUDIO_TABLES = (
     "studio.publications, studio.sessions, studio.assets, studio.job_inputs, studio.generation_jobs, "
-    "studio.product_pictures, studio.selected_products, studio.workers, "
+    "studio.product_pictures, studio.selected_products, studio.workers, studio.tasks, "
     "studio.engines, studio.api_keys"
 )
 STUB_TABLES = "public.product_images, public.products, public.categories, public.stores"
@@ -185,7 +185,8 @@ def quick_web_model(request, monkeypatch) -> None:
         scene = trimesh.load(io.BytesIO(data), file_type="glb", force="scene")
         lo, hi = scene.bounds
         count = sum(len(g.faces) for g in scene.geometry.values())
-        return data, {"triangles": count, "bytes": len(data), "min": lo.tolist(), "max": hi.tolist(), "textures": []}
+        return data, {"triangles": count, "bytes": len(data), "min": lo.tolist(), "max": hi.tolist(), "textures": [],
+                      "version": webmodel.version()}  # fmt: skip
 
     monkeypatch.setattr(webmodel, "build", same)
     monkeypatch.setattr(webmodel, "missing", lambda: None)
@@ -215,9 +216,37 @@ def _never_the_real_data(test_url, tmp_path, monkeypatch) -> Iterator[None]:
     get_engine.cache_clear()
 
 
+class QuickRemover:
+    """Every product fills the middle of its picture. The real remover needs 224 MB of weights and 5 GB of memory."""
+
+    name, licence = "quick test remover", "none"
+    calls = 0
+
+    def masks(self, paths):
+        from PIL import ImageDraw
+
+        QuickRemover.calls += len(paths)
+        out = []
+        for path in paths:
+            with Image.open(path) as img:
+                mask, (w, h) = Image.new("L", img.size, 0), img.size
+            ImageDraw.Draw(mask).rectangle((w * 0.2, h * 0.2, w * 0.8, h * 0.8), fill=255)
+            out.append(mask)
+        return out
+
+
 @pytest.fixture
-def env(db, test_url, tmp_path, monkeypatch) -> Iterator[None]:
-    """Settings point at the test database and a temporary DATA_DIR; no background sweep."""
+def env(db, test_url, tmp_path, monkeypatch, store) -> Iterator[None]:
+    """Settings point at the test database and a temporary DATA_DIR; no background sweep, no real store, no real
+    background remover."""
+    from naqshkaar_dashboard.services import make, pictures
+
+    def shop() -> pictures.PictureShop:
+        return pictures.PictureShop(httpx.Client(transport=httpx.MockTransport(store)), 0.0)
+
+    monkeypatch.setattr(make, "picture_shop", shop)
+    monkeypatch.setattr(make, "background_remover", QuickRemover)
+    monkeypatch.setattr("naqshkaar_dashboard.machine.short_of", lambda *a, **k: None)
     monkeypatch.setenv("DATABASE_URL", test_url)
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HOUSEKEEPING_SECONDS", "0")

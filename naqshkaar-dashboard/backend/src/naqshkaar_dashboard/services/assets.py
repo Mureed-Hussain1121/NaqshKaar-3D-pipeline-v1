@@ -5,7 +5,8 @@
     any checked model --turn / check again--> received (checked again)
     approved, but the product's size changed since --> stale (check again)
 
-A failed REQUIRED check means needs_correction: such a model can never be approved.
+Every model a person can look at goes to review. What the checks find (proportions, colours, loose pieces, the photo) are
+notes for that person, in plain words. Only a REQUIRED check refuses: the file is broken, or the product has no size.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from sqlalchemy.orm import Session
 from naqshkaar_dashboard import (
     cutout,
     flat,
+    light_check,
     materials,
     mesh,
     paint,
@@ -36,6 +38,7 @@ from naqshkaar_dashboard import (
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import session_scope
 from naqshkaar_dashboard.models import Asset, GenerationJob, ProductPicture
+from naqshkaar_dashboard.services import questions
 from naqshkaar_dashboard.services.jobs import JobError, category_slug, get_product, now_utc, settle
 from naqshkaar_dashboard.storage import Storage
 
@@ -58,16 +61,21 @@ CHECK_LABELS = {
     "colour_match": "Colours match the photo",
     "glass": "Glass is see-through",
     "texture": "Texture is sharp",
-    "web_file": "Light file for the app",
-    "web_detail": "Fabric and grain kept in the light file",
+    "web_file": "File for the app",
+    "web_colour": "The app's file has the model's colours",
+    "web_detail": "Fabric and grain kept in the app's file",
     "triangle_budget": "Light enough for a browser",
     "file_size": "File size",
     "visual_review": "Checked by a person",
+    "picture_ai": "Its picture was made by an AI",
+    "picture_scene": "Its picture shows a room",
+    "picture_set": "Its picture shows a set",
+    "picture_shared": "Another product has the same picture",
 }
 REQUIRED = {
     "file_readable", "geometry_finite", "geometry_non_degenerate", "embedded_resources",
-    "dimensions_available", "scale_distortion", "extent_width", "extent_depth", "extent_height",
-    "file_reloads", "loose_pieces", "colour_match", "web_file", "file_size",
+    "dimensions_available", "extent_width", "extent_depth", "extent_height",
+    "file_reloads",
 }  # fmt: skip
 REVIEWABLE = ("in_review",)
 REJECT_REASONS = {
@@ -118,24 +126,133 @@ def _matches(measured: float, expected: float) -> bool:
     return abs(measured - expected) <= mesh.tolerance_m(expected) + 1e-9
 
 
-def _light_file(asset: Asset, storage: Storage, fitted: bytes, matrix: np.ndarray, remove_metal: bool,
-                target: tuple[float, float, float] | None, changed: bool) -> tuple[bytes, dict[str, Any], str]:  # fmt: skip
-    """The file for the app. A light file the worker sent is used when it really is the same model: not when its paint,
-    metal or glass was put right here (`changed`)."""
-    if not changed and asset.worker_web_path and storage.exists(asset.worker_web_path):
+BOX_NOTE = "The app will show this as a box until the listed size is right. Check the size on the store's page."
+LIGHT_CODES = ("web_file", "web_colour", "web_detail", "triangle_budget", "file_size")
+
+
+def light_is_current(asset: Asset) -> bool:
+    """Is there a file for the app, made by today's tool? An older one may have other colours: it is never used."""
+    return bool(asset.web_path) and asset.web_version == webmodel.version()
+
+
+def _own_shape(asset: Asset, fitted: bytes) -> bytes:
+    """What the app's file is made from: the fitted model, or, when that was stretched more than x1.15, the model with
+    its own proportions. The app compares a file's box with the listed size and shows a box for such a product: a file
+    that was stretched to the listed size would hide the difference from it."""
+    correction = asset.metrics.get("correction")
+    if not asset.distortion or round(asset.distortion, 6) <= get_settings().distortion_fail or not correction:
+        return fitted
+    gltf, binary = mesh.read_glb(fitted)
+    back = np.diag([1 / correction["width"], 1 / correction["height"], 1 / correction["depth"], 1.0])
+    return mesh.write_glb(mesh.wrap_scene(gltf, back, "own_shape"), binary)
+
+
+def _light_file(checks: Checks, storage: Storage, asset: Asset, fitted: bytes, scene: Any, *,
+                from_worker: bytes | None = None) -> None:  # fmt: skip
+    """Make the file for the app from the fitted one, measure it and keep it. A light file the worker sent is used when
+    it really is the same model. One that is wrong is a fault of our tool: the model keeps its verdict, has no file for
+    the app, and the page says why."""
+    settings = get_settings()
+    asset.web_path = asset.web_size_bytes = asset.web_triangles = asset.web_version = None
+    asset.metrics = {k: v for k, v in asset.metrics.items() if not k.startswith("web_") and k != "detail_kept"}
+    source = _own_shape(asset, fitted)
+    if source is not fitted:
+        fitted, from_worker = source, None
+        scene = _load_scene(fitted)[0]
+    wanted = np.subtract(*reversed([np.asarray(b, dtype=float) for b in scene.bounds]))
+
+    def made(source: bytes) -> tuple[bytes, dict[str, Any], light_check.Difference, str | None]:
+        data, info = webmodel.build(source)
+        size = np.subtract(info["max"], info["min"])
+        plain = webmodel.decode(data) if mesh.is_packed(mesh.read_glb(data)[0]) else data
+        colours = light_check.compare(scene, _load_scene(plain)[0])
+        if not all(_matches(m, w) for m, w in zip(size, wanted, strict=True)):
+            return data, info, colours, "It lost the model's size: " + " × ".join(f"{v:.3f}" for v in size)
+        return data, info, colours, None
+
+    found = None
+    if from_worker is not None:
         try:
-            gltf, binary = mesh.read_glb(storage.path(asset.worker_web_path).read_bytes())
-            if remove_metal:
-                gltf = mesh.without_metal(gltf)
-            data, info = webmodel.build(mesh.write_glb(mesh.wrap_scene(gltf, matrix), binary))
-            size = np.subtract(info["max"], info["min"])
-            wanted = (target[0], target[2], target[1]) if target else None
-            if wanted is None or all(_matches(m, w) for m, w in zip(size, wanted, strict=True)):
-                return data, info, "worker"
+            found = made(from_worker)
+            if found[3] or not found[2].ok:
+                found = None
         except (ValueError, webmodel.WebModelError):
             pass  # not usable: make one from the master instead
-    data, info = webmodel.build(fitted)
-    return data, info, "dashboard"
+    made_by = "worker" if found else "dashboard"
+    try:
+        light, info, colours, problem = found or made(fitted)
+    except webmodel.WebModelError as exc:
+        checks.add("web_file", "fail", f"The file for the app could not be made. {exc}")
+        return
+    if problem:
+        checks.add("web_file", "fail", problem)
+        return
+    asset.metrics = {**asset.metrics, "web_colours": colours.as_json()}
+    if not colours.ok:
+        checks.add("web_colour", "fail",
+                   f"The file for the app has other colours than the model (difference {colours.mean:.1f}, at most "
+                   f"{light_check.MEAN_LIMIT:.0f} is allowed; {colours.p95:.1f} for 95 % of the surface, at most "
+                   f"{light_check.MOST_LIMIT:.0f}). It is not used. This is a fault of our tool, not of the model.",
+                   colours.as_json())  # fmt: skip
+        return
+    asset.web_path = f"assets/{asset.id}.web.glb"
+    storage.write(asset.web_path, light)
+    asset.web_size_bytes, asset.web_triangles, asset.web_version = len(light), int(info["triangles"]), info["version"]
+    asset.metrics = {**asset.metrics, "web_made_by": made_by, "web_sha256": hashlib.sha256(light).hexdigest(),
+                     "web_made_at": now_utc().isoformat()}  # fmt: skip
+    checks.add("web_file", "pass", "Made, and it opens at the right size.")
+    checks.add("web_colour", "pass", f"Difference {colours.mean:.1f} (1 is just visible).", colours.as_json())
+
+    kept = info.get("detail_kept")
+    if kept is not None:  # None: the model has no colour texture
+        asset.metrics = {**asset.metrics, "detail_kept": kept}
+        checks.add("web_detail", "pass" if kept >= settings.web_detail_min else "warn",
+                   f"{kept:.0%} of the fine detail" + ("" if kept >= settings.web_detail_min else ": fabric will look flat."), kept)  # fmt: skip
+    heavy = asset.web_triangles > settings.web_triangles_max
+    checks.add("triangle_budget", "warn" if heavy else "pass",
+               f"{asset.web_triangles:,} triangles for the app ({asset.triangles or 0:,} as generated)")  # fmt: skip
+    mb = len(light) / 1024**2
+    checks.add("file_size", "fail" if mb > settings.web_fail_mb else "warn" if mb > settings.web_warn_mb else "pass",
+               f"{mb:.1f} MB for the app ({len(fitted) / 1024**2:.1f} MB as generated)")  # fmt: skip
+
+
+def _worker_light(asset: Asset, storage: Storage, matrix: np.ndarray, remove_metal: bool) -> bytes | None:
+    """The light file the worker sent, placed like the fitted one. Only when the same version of the tool made it."""
+    if not asset.worker_web_path or not storage.exists(asset.worker_web_path):
+        return None
+    data = storage.path(asset.worker_web_path).read_bytes()
+    try:
+        if webmodel.made_with(data) != webmodel.version():
+            return None
+        gltf, binary = mesh.read_glb(data)
+    except ValueError:
+        return None
+    return mesh.write_glb(mesh.wrap_scene(mesh.without_metal(gltf) if remove_metal else gltf, matrix), binary)
+
+
+def wants_new_light(asset: Asset) -> bool:
+    """A fitted model whose file for the app is missing or was made by another version of the tool."""
+    return bool(asset.fit_path) and asset.status not in ("received", "checking", "rejected") and not light_is_current(asset)
+
+
+def remake_light(db: Session, storage: Storage, asset: Asset) -> bool:
+    """Make the file for the app again from the fitted model. The generated and the fitted file, a person's decisions
+    and the other checks stay as they are. False: there is still none, and the checks say why."""
+    if asset.status in ("received", "checking"):
+        raise JobError("This model is being checked; wait a moment", 409)
+    if not asset.fit_path or not storage.exists(asset.fit_path):
+        raise JobError("This model has no fitted file yet: press Check again", 409)
+    problem = webmodel.missing()
+    if problem:
+        raise JobError(problem, 503)
+    fitted = storage.path(asset.fit_path).read_bytes()
+    checks = Checks()
+    _light_file(checks, storage, asset, fitted, _load_scene(fitted)[0])
+    others = [c for c in asset.checks or [] if c["code"] not in LIGHT_CODES]
+    asset.checks = [c for c in others if c["code"] != "visual_review"] + checks.items + [
+        c for c in others if c["code"] == "visual_review"]  # fmt: skip
+    db.flush()
+    return light_is_current(asset)
 
 
 def _check_looks(checks: Checks, db: Session, storage: Storage, asset: Asset, product: Any, scene: Any,
@@ -149,9 +266,10 @@ def _check_looks(checks: Checks, db: Session, storage: Storage, asset: Asset, pr
     if several:
         checks.add("loose_pieces", "pass", "A set: several separate pieces belong to it.", loose)
     elif loose["share"] > s.loose_warn:
-        checks.add("loose_pieces", "fail" if loose["share"] > s.loose_fail else "warn",
-                   f"{loose['count']} piece(s) touch nothing ({loose['share']:.1%} of the surface): something from "
-                   "the photo's surroundings, or a part came loose.", loose)  # fmt: skip
+        checks.add("loose_pieces", "warn",
+                   f"{loose['count']} piece(s) touch nothing ({loose['share']:.1%} of the surface): "
+                   + ("a large part belongs to something else in the photo, or came loose." if loose["share"] > s.loose_fail
+                      else "something from the photo's surroundings, or a part came loose."), loose)  # fmt: skip
     else:
         checks.add("loose_pieces", "pass", "Everything is connected.", loose)
     if category not in flat.FLAT and quality.floor_plate(surface):
@@ -165,11 +283,11 @@ def _check_looks(checks: Checks, db: Session, storage: Storage, asset: Asset, pr
         black = quality.blackness(surface)
         asset.metrics = {**asset.metrics, "colour_difference": round(difference, 1), "black": round(black, 2)}
         if black - photo_black > s.black_fail:
-            checks.add("colour_match", "fail",
+            checks.add("colour_match", "warn",
                        f"{black:.0%} of the model is painted black, but only {photo_black:.0%} of the product in "
                        "the photo is dark.", difference)  # fmt: skip
         elif difference > s.colour_fail:
-            checks.add("colour_match", "fail", f"Its colours are far from the photo's (distance {difference:.0f}).", difference)
+            checks.add("colour_match", "warn", f"Its colours are far from the photo's (distance {difference:.0f}).", difference)
         elif difference > s.colour_warn:
             checks.add("colour_match", "warn", f"Compare the colours with the photo (distance {difference:.0f}).", difference)
         else:
@@ -183,6 +301,15 @@ def _check_looks(checks: Checks, db: Session, storage: Storage, asset: Asset, pr
         checks.add("texture", "warn", f"The texture has almost no detail ({surface.sharpness:.2f}): blurred, or a plain surface?")
     else:
         checks.add("texture", "pass", f"{surface.texture_px} px, detail {surface.sharpness:.1f}")
+
+
+def _picture_notes(checks: Checks, db: Session, asset: Asset) -> None:
+    """What only a person can say about the picture the model was made from, unless a person has said it already."""
+    picture = db.get(ProductPicture, asset.picture_id) if asset.picture_id else None
+    if picture is None:
+        return
+    for question in questions.open_ones(questions.of(db, [picture])[picture.id]):
+        checks.add(f"picture_{question.code}", "warn", question.text)
 
 
 def _photo_comparison(checks: Checks, db: Session, storage: Storage, asset: Asset, category: str | None, scene: Any) -> None:
@@ -258,7 +385,7 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
     checks = Checks()
     asset.check_error = None
     asset.metrics = {}
-    asset.stretch_confirmed_by = asset.front_confirmed_by = None
+    asset.stretch_confirmed_by = asset.front_confirmed_by = asset.approved_with = None
 
     def finish(status: str, error: str | None = None) -> None:
         checks.add("visual_review", "pending", "Waiting for a person: approve or reject.")
@@ -338,9 +465,8 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
         # rounded, so exactly 1.08 is not refused for its fifteenth decimal
         stretch = round(plan.distortion, 6)
         if stretch > settings.distortion_fail:
-            checks.add("scale_distortion", "fail",
-                       f"Fitting it to the product stretches one side ×{stretch:.2f} more than another: "
-                       "the shape does not match. Another candidate or picture is needed, or the listed size is wrong.",
+            checks.add("scale_distortion", "warn",
+                       f"Fitting it to the listed size stretches one side ×{stretch:.2f} more than another. {BOX_NOTE}",
                        plan.factors)  # fmt: skip
         elif stretch > settings.distortion_warn:
             checks.add("scale_distortion", "warn",
@@ -404,6 +530,7 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
                        f"{measured:.4f} m, product {want:.4f} m (±{tol * 1000:.1f} mm)",
                        {"measured": measured, "expected": want})  # fmt: skip
 
+    _picture_notes(checks, db, asset)
     _check_looks(checks, db, storage, asset, product, reloaded, quality.sample(reloaded))
     _photo_comparison(checks, db, storage, asset, category, _load_scene(before_paint)[0] if before_paint else reloaded)
 
@@ -411,36 +538,8 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
     storage.write(rel, fitted)
     asset.fit_path = rel
 
-    asset.web_path = asset.web_size_bytes = asset.web_triangles = None
-    try:
-        light, info, made_by = _light_file(asset, storage, fitted, matrix, remove_metal, target, changed)
-    except webmodel.WebModelError as exc:
-        checks.add("web_file", "fail", f"The light file for the app could not be made. {exc}")
-        return finish("needs_correction", str(exc))
-    size = np.subtract(info["max"], info["min"])
-    if target is not None and not all(
-        _matches(m, w) for m, w in zip(size, (target[0], target[2], target[1]), strict=True)
-    ):
-        checks.add("web_file", "fail", "The light file lost the product's size: " + " × ".join(f"{v:.3f}" for v in size))
-        return finish("needs_correction", "light file has another size")
-    asset.web_path = f"assets/{asset.id}.web.glb"
-    storage.write(asset.web_path, light)
-    asset.web_size_bytes, asset.web_triangles = len(light), int(info["triangles"])
-    asset.metrics = {**asset.metrics, "web_made_by": made_by, "web_sha256": hashlib.sha256(light).hexdigest()}
-    checks.add("web_file", "pass", "Made, and it opens at the right size.")
-
-    kept = info.get("detail_kept")
-    if kept is not None:  # None: the model has no colour texture
-        asset.metrics = {**asset.metrics, "detail_kept": kept}
-        checks.add("web_detail", "pass" if kept >= settings.web_detail_min else "warn",
-                   f"{kept:.0%} of the fine detail" + ("" if kept >= settings.web_detail_min else ": fabric will look flat."), kept)  # fmt: skip
-
-    heavy = asset.web_triangles > settings.web_triangles_max
-    checks.add("triangle_budget", "warn" if heavy else "pass",
-               f"{asset.web_triangles:,} triangles for the app ({asset.triangles:,} as generated)")  # fmt: skip
-    mb = len(light) / 1024**2
-    checks.add("file_size", "fail" if mb > settings.web_fail_mb else "warn" if mb > settings.web_warn_mb else "pass",
-               f"{mb:.1f} MB for the app ({len(fitted) / 1024**2:.1f} MB as generated)")  # fmt: skip
+    _light_file(checks, storage, asset, fitted, reloaded,
+                from_worker=None if changed else _worker_light(asset, storage, matrix, remove_metal))  # fmt: skip
     finish("needs_correction" if checks.failed() else "in_review")
 
 
@@ -528,8 +627,24 @@ def needs_stretch_look(asset: Asset) -> bool:
     return any(c["code"] == "scale_distortion" and c["outcome"] == "warn" for c in asset.checks or [])
 
 
+def notes(asset: Asset) -> list[dict[str, Any]]:
+    """What the person who approves it has to have read. Not the notes about our own file for the app."""
+    return [
+        {k: c[k] for k in ("code", "label", "message")}
+        for c in asset.checks or []
+        if c["outcome"] in ("warn", "fail") and not c["required"] and c["code"] not in LIGHT_CODES
+    ]
+
+
+def from_an_ai_picture(db: Session, asset: Asset) -> ProductPicture | None:
+    """The AI's picture it was made from, while nobody has said that it shows exactly this product."""
+    picture = db.get(ProductPicture, asset.picture_id) if asset.picture_id else None
+    return picture if picture is not None and picture.ai_mark and "ai" not in (picture.confirmed or {}) else None
+
+
 def review(db: Session, asset: Asset, decision: str, note: str | None, reviewer: str, *,
-           reason: str | None = None, stretch_ok: bool = False, front_ok: bool = False) -> None:  # fmt: skip
+           reason: str | None = None, stretch_ok: bool = False, front_ok: bool = False, notes_ok: bool = False,
+           product_ok: bool = False) -> None:  # fmt: skip
     if decision == "approve":
         if asset.status not in REVIEWABLE:
             raise JobError(f"Only a checked model waiting for review can be approved; this one is {asset.status}", 409)
@@ -540,9 +655,21 @@ def review(db: Session, asset: Asset, decision: str, note: str | None, reviewer:
             raise JobError("This model was stretched to fit. Compare both shapes and confirm that first.", 409)
         if not front_ok:
             raise JobError("Confirm first that its front faces the “front” label: its size cannot tell.", 409)
+        picture = from_an_ai_picture(db, asset)
+        if picture is not None and not product_ok:
+            raise JobError("It was made from a picture an AI made. Is it exactly this product?", 409)
+        found = notes(asset)
+        if found and not notes_ok:
+            raise JobError("Approve anyway? " + " ".join(n["message"] or n["label"] for n in found), 409)
         asset.front_confirmed_by = reviewer
         if needs_stretch_look(asset):
             asset.stretch_confirmed_by = reviewer
+        when = now_utc().isoformat()
+        asset.approved_with = {"by": reviewer, "at": when, "notes": found} if found else None
+        if picture is not None:
+            asset.approved_with = {**(asset.approved_with or {"by": reviewer, "at": when, "notes": []}),
+                                   "exactly_this_product": True}  # fmt: skip
+            picture.confirmed = {**(picture.confirmed or {}), "ai": {"by": reviewer}}
         asset.status, asset.reject_reason = "approved", None
     elif decision == "reject":
         if asset.status not in ("in_review", "needs_correction", "approved", "stale"):
@@ -567,12 +694,6 @@ def turn(asset: Asset, degrees: int) -> None:
         raise JobError("This model is being checked; wait a moment", 409)
     asset.yaw_deg = (asset.yaw_deg + degrees) % 360
     asset.status = "received"
-
-
-def only_its_colours(asset: Asset) -> bool:
-    """Refused for its colours and nothing else, and there is a correction a person can look at: no GPU time yet."""
-    failed = {c["code"] for c in asset.checks or [] if c["outcome"] == "fail" and c["required"]}
-    return failed == {"colour_match"} and bool((asset.photo_match or {}).get("offered")) and not asset.paint
 
 
 def use_paint(asset: Asset, use: bool, reviewer: str) -> None:

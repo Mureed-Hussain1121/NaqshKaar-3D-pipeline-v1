@@ -349,12 +349,13 @@ class TestInTheCheck:
         with Session(get_engine()) as s:
             assert get_storage().path(s.get(Asset, a["id"]).glb_path).read_bytes() == generated
 
-    def test_a_model_refused_only_for_its_colours_waits_for_a_person_not_for_the_gpu(self, client, A, W, shop, make_product):  # noqa: F811
+    def test_a_model_with_the_wrong_colours_waits_for_a_person_not_for_the_gpu(self, client, A, W, shop, make_product):  # noqa: F811
         a = self.checked(client, A, W, shop, make_product, (26, 4, 4))
-        assert a["status"] == "needs_correction" and a["photo_match"]["offered"]
+        assert a["status"] == "in_review" and a["photo_match"]["offered"]
+        assert "colour_match" in [n["code"] for n in a["notes"]]
         assert flow.after_checks(get_engine(), get_storage()) == 0
         [item] = client.get("/api/review", headers=A).json()["items"]
-        assert "corrected colours" in item["step"]["action"]
+        assert item["step"]["action"] == "Review it"
         client.post(f"/api/assets/{a['id']}/paint", headers=A, json={"use": True})
         assets.check_pending(get_engine(), get_storage())
         after = client.get(f"/api/assets/{a['id']}", headers=A).json()
