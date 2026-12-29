@@ -13,7 +13,7 @@ from naqshkaar_dashboard import serializers
 from naqshkaar_dashboard.db import get_db
 from naqshkaar_dashboard.deps import require_admin, storage_dep
 from naqshkaar_dashboard.models import Asset, GenerationEngine, GenerationJob
-from naqshkaar_dashboard.services import catalogue, jobs
+from naqshkaar_dashboard.services import catalogue, edits, jobs
 from naqshkaar_dashboard.storage import Storage
 
 router = APIRouter(prefix="/api", tags=["catalogue"], dependencies=[Depends(require_admin)])
@@ -27,6 +27,11 @@ def list_products(
     status_3d: str | None = None,
     needs_review: bool | None = None,
     include_inactive: bool = False,
+    store: str | None = Query(default=None, max_length=50),
+    live: str | None = None,
+    held: str | None = None,
+    own: bool = False,
+    selected: bool = False,
     sort: str = "title",
     descending: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
@@ -36,6 +41,10 @@ def list_products(
         raise HTTPException(422, f"sort must be one of: {', '.join(catalogue.SORTS)}")
     if status_3d is not None and status_3d not in catalogue.STATUSES_3D:
         raise HTTPException(422, f"status_3d must be one of: {', '.join(catalogue.STATUSES_3D)}")
+    if live is not None and live not in catalogue.LIVE:
+        raise HTTPException(422, f"live must be one of: {', '.join(catalogue.LIVE)}")
+    if held is not None and held not in catalogue.HELD:
+        raise HTTPException(422, f"held must be one of: {', '.join(catalogue.HELD)}")
     total, items = catalogue.list_products(
         db,
         search=search,
@@ -43,6 +52,11 @@ def list_products(
         status_3d=status_3d,
         needs_review=needs_review,
         include_inactive=include_inactive,
+        store=store,
+        live=live,
+        held=held,
+        own=own,
+        selected=selected,
         sort=sort,
         descending=descending,
         limit=limit,
@@ -68,7 +82,13 @@ def get_product(product_id: int, db: Session = Depends(get_db)):
             select(Asset).where(Asset.product_id == product_id).order_by(Asset.created_at.desc())
         )
     ]
+    product["edits"] = edits.shown(db, product_id)
     return product
+
+
+@router.get("/filters")
+def list_filters(db: Session = Depends(get_db)):
+    return catalogue.filters(db)
 
 
 @router.get("/categories")
@@ -94,7 +114,7 @@ def asset_file(
     asset_id: uuid.UUID, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)
 ):
     asset = db.get(Asset, asset_id)
-    if asset is None:
+    if asset is None or asset.deleted_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such model")
     path = storage.path(asset.fit_path or asset.glb_path)
     if not path.is_file():

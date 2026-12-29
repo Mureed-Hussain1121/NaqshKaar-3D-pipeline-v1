@@ -31,6 +31,7 @@ from naqshkaar_dashboard.security import display_prefix, generate_key, hash_key
 STUDIO_TABLES = (
     "studio.publications, studio.sessions, studio.assets, studio.job_inputs, studio.generation_jobs, "
     "studio.product_pictures, studio.selected_products, studio.workers, studio.tasks, "
+    "studio.product_edits, studio.activity, studio.settings, "
     "studio.engines, studio.api_keys"
 )
 STUB_TABLES = "public.product_images, public.products, public.categories, public.stores"

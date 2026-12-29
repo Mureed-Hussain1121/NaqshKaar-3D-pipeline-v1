@@ -70,7 +70,7 @@ def _match(row: dict[str, Any], products: list[Any]) -> tuple[str, list[Any]]:
 def plan(db: Session, storage: Storage, supabase: Supabase) -> list[Change]:
     rows = supabase.all_rows()
     ours = set(db.scalars(select(Publication.supabase_id).where(Publication.status == "published")))
-    products = list(db.execute(select(scraper.products)).mappings())
+    products = list(db.execute(select(scraper.catalogue)).mappings())
     columns = set(rows[0]) if rows else set()
     out = []
     for row in rows:

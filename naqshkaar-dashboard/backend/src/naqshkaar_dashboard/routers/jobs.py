@@ -21,7 +21,7 @@ from naqshkaar_dashboard.models import (
     GenerationJob,
     Worker,
 )
-from naqshkaar_dashboard.services import jobs, make
+from naqshkaar_dashboard.services import bulk, history, jobs, make
 from naqshkaar_dashboard.storage import Storage
 
 router = APIRouter(prefix="/api", tags=["jobs"], dependencies=[Depends(require_admin)])
@@ -36,6 +36,7 @@ class JobCreate(BaseModel):
     picture_ids: list[int] = Field(default=[], max_length=8)
     image_ids: list[int] = Field(default=[], max_length=8)
     candidates: int | None = Field(default=None, ge=1, le=MAX_CANDIDATES)
+    quality: str | None = None  # fast | normal | best (Settings)
     params: dict[str, Any] = {}
     priority: int = Field(default=0, ge=-100, le=100)
 
@@ -48,7 +49,7 @@ class JobCreate(BaseModel):
 
 def _job_or_404(db: Session, job_id: uuid.UUID) -> GenerationJob:
     job = db.get(GenerationJob, job_id)
-    if job is None:
+    if job is None or job.deleted_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such job")
     return job
 
@@ -72,8 +73,10 @@ def create_job(
             ids = [*ids, *(p.id for p in make.store_pictures(db, body.product_id, body.image_ids))]
         made = make.ask(
             db, storage, product_id=body.product_id, picture_ids=ids, engine_code=body.engine,
-            candidates=body.candidates, params=body.params, priority=body.priority, by=key.name,
+            candidates=body.candidates, params={**bulk.quality_params(db, body.quality), **body.params},
+            priority=body.priority, by=key.name,
         )  # fmt: skip
+        history.note(db, key.name, "model_asked", product_id=body.product_id, after={"engine": body.engine, "pictures": len(ids)})
     except jobs.JobError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
     db.commit()
@@ -110,8 +113,8 @@ def _titles(db: Session, product_ids: set[int]) -> dict[int, str]:
     if not product_ids:
         return {}
     rows = db.execute(
-        select(scraper.products.c.id, scraper.products.c.title).where(
-            scraper.products.c.id.in_(product_ids)
+        select(scraper.catalogue.c.id, scraper.catalogue.c.title).where(
+            scraper.catalogue.c.id.in_(product_ids)
         )
     )
     return dict(rows.tuples().all())
@@ -124,10 +127,11 @@ def get_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
 
 
 @router.post("/jobs/{job_id}/cancel")
-def cancel_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
+def cancel_job(job_id: uuid.UUID, db: Session = Depends(get_db), key: ApiKey = Depends(require_admin)):
     job = _job_or_404(db, job_id)
     try:
         jobs.cancel_job(job)
+        history.note(db, key.name, "job_cancelled", product_id=job.product_id, ref=job.id)
     except jobs.JobError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
     db.commit()
@@ -145,6 +149,24 @@ def retry_job(
         raise HTTPException(exc.status, str(exc)) from exc
     db.commit()
     return _answer(made)
+
+
+@router.post("/jobs/{job_id}/first")
+def move_to_the_front(job_id: uuid.UUID, db: Session = Depends(get_db)):
+    """The next free worker takes this one."""
+    job = _job_or_404(db, job_id)
+    try:
+        jobs.first(db, job)
+    except jobs.JobError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    db.commit()
+    return serializers.job(job, detail=True)
+
+
+@router.get("/job-times")
+def how_long(db: Session = Depends(get_db)):
+    """How long a model takes, from the jobs that finished: by engine and quality."""
+    return {"items": jobs.times(db)}
 
 
 @router.get("/engines")

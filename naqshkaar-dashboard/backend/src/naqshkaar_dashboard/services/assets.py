@@ -549,7 +549,7 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
 def claim_next(db: Session) -> Asset | None:
     row = db.execute(
         text(
-            "SELECT id FROM studio.assets WHERE status = 'received' "
+            "SELECT id FROM studio.assets WHERE status = 'received' AND deleted_at IS NULL "
             "ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1"
         )
     ).first()
@@ -717,7 +717,7 @@ def mark_stale(db: Session) -> int:
     """Models made for a size the product no longer has. A changed price or stock does not touch them."""
     result = db.execute(
         text(
-            "UPDATE studio.assets a SET status = 'stale', updated_at = now() FROM public.products p "
+            "UPDATE studio.assets a SET status = 'stale', updated_at = now() FROM studio.products p "
             "WHERE p.id = a.product_id AND a.status IN ('in_review', 'approved', 'needs_correction') AND ("
             "a.target_width_cm IS DISTINCT FROM p.width_cm OR a.target_depth_cm IS DISTINCT FROM p.depth_cm "
             "OR a.target_height_cm IS DISTINCT FROM p.height_cm) RETURNING a.product_id"

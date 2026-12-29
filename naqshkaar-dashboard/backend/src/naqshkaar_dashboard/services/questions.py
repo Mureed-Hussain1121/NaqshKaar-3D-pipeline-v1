@@ -88,7 +88,7 @@ def of(db: Session, rows: Iterable[ProductPicture]) -> dict[int, list[Question]]
     rows = list(rows)
     if not rows:
         return {}
-    c = scraper.products.c
+    c = scraper.catalogue.c
     products = {
         p["id"]: p
         for p in db.execute(

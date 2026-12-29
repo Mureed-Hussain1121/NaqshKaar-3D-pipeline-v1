@@ -141,8 +141,8 @@ def db_check() -> int:
         with session_scope() as s:
             products = s.scalar(
                 select(func.count())
-                .select_from(scraper.products)
-                .where(scraper.products.c.is_active.is_(True))
+                .select_from(scraper.catalogue)
+                .where(scraper.catalogue.c.is_active.is_(True))
             )
             engines = s.scalars(
                 select(GenerationEngine.code).where(GenerationEngine.is_enabled)
@@ -183,7 +183,7 @@ def remake_light(ids: list[str], every: bool, dry_run: bool) -> int:
         print("Say which models, or --all for every one that is out of date.", file=sys.stderr)
         return 2
     with session_scope() as db:
-        titles = dict(db.execute(select(scraper.products.c.id, scraper.products.c.title)).tuples().all())
+        titles = dict(db.execute(select(scraper.catalogue.c.id, scraper.catalogue.c.title)).tuples().all())
         rows = db.scalars(select(Asset).order_by(Asset.created_at)).all()
         if every:
             chosen = [a for a in rows if assets.wants_new_light(a)]

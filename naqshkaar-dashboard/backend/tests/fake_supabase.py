@@ -18,10 +18,21 @@ class FakeSupabase:
         self.rows: list[dict] = []
         self.fail_writes = False
         self.calls: list[str] = []
+        self.break_at: int | None = None  # the number of the request (from now) at which the connection breaks
+        self.answer_lost = False  # it breaks after the request was carried out: only the answer is lost
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = unquote(request.url.path)
         self.calls.append(f"{request.method} {path}")
+        if self.break_at is not None:
+            self.break_at -= 1
+            if self.break_at < 0:
+                if self.break_at == -1 and self.answer_lost:
+                    self._answer(request, path)
+                raise httpx.ConnectError("the connection broke", request=request)
+        return self._answer(request, path)
+
+    def _answer(self, request: httpx.Request, path: str) -> httpx.Response:
         if request.headers.get("apikey") != KEY or request.headers.get("authorization") != f"Bearer {KEY}":
             return httpx.Response(401, json={"message": "Invalid API key"})
         object_prefix = f"/storage/v1/object/{self.bucket}"
@@ -47,6 +58,9 @@ class FakeSupabase:
             if "limit" in params:
                 rows = rows[: int(params["limit"])]
             return httpx.Response(200, json=rows)
+        if request.method == "DELETE":
+            self.rows = [r for r in self.rows if r["id"] != params["id"].removeprefix("eq.")]
+            return httpx.Response(204)
         if self.fail_writes:
             return httpx.Response(500, json={"message": "database is down"})
         body = json.loads(request.content)

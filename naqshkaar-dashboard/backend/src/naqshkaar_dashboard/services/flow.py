@@ -28,6 +28,7 @@ from naqshkaar_dashboard.models import (
     ACTIVE_JOB_STATUSES,
     Asset,
     GenerationJob,
+    ProductEdit,
     ProductPicture,
     SelectedProduct,
     candidate_order,
@@ -223,8 +224,8 @@ def _only_a_test(asset: Asset) -> bool:
 def load(db: Session, product_ids: list[int]) -> list[Facts]:
     if not product_ids:
         return []
-    c = scraper.products.c
-    rows = {r["id"]: r for r in db.execute(select(scraper.products).where(c.id.in_(product_ids))).mappings()}
+    c = scraper.catalogue.c
+    rows = {r["id"]: r for r in db.execute(select(scraper.catalogue).where(c.id.in_(product_ids))).mappings()}
     slugs = dict(db.execute(select(scraper.categories.c.id, scraper.categories.c.slug)).tuples().all())
     photo = _group(db.scalars(select(ProductPicture).where(ProductPicture.product_id.in_(product_ids))))
     made = _group(db.scalars(select(Asset).where(Asset.product_id.in_(product_ids))))
@@ -233,8 +234,9 @@ def load(db: Session, product_ids: list[int]) -> list[Facts]:
         row.product_id: row
         for row in db.execute(
             text(
-                "SELECT DISTINCT ON (product_id) product_id, asset_id, model_sha256 FROM studio.publications "
-                "WHERE status = 'published' AND product_id = ANY(:ids) ORDER BY product_id, created_at DESC"
+                "SELECT * FROM (SELECT DISTINCT ON (product_id) product_id, asset_id, model_sha256, action "
+                "FROM studio.publications WHERE status = 'published' AND product_id = ANY(:ids) "
+                "ORDER BY product_id, id DESC) p WHERE action <> 'delete'"
             ),
             {"ids": product_ids},
         )
@@ -260,12 +262,14 @@ def load(db: Session, product_ids: list[int]) -> list[Facts]:
 
 
 def selected(db: Session) -> list[int]:
-    return list(db.scalars(select(SelectedProduct.product_id).order_by(SelectedProduct.position)))
+    binned = select(ProductEdit.product_id).where(ProductEdit.deleted_at.is_not(None))
+    return list(db.scalars(select(SelectedProduct.product_id).where(SelectedProduct.product_id.not_in(binned))
+                           .order_by(SelectedProduct.position)))  # fmt: skip
 
 
 def select_products(db: Session, product_ids: list[int]) -> int:
     """The list of products the team works on now (from `catalogue targets`). Replaces the list, nothing else."""
-    known = set(db.scalars(select(scraper.products.c.id).where(scraper.products.c.id.in_(product_ids))))
+    known = set(db.scalars(select(scraper.catalogue.c.id).where(scraper.catalogue.c.id.in_(product_ids))))
     missing = [i for i in product_ids if i not in known]
     if missing:
         raise jobs.JobError(f"No product with id {', '.join(map(str, missing))}", 404)
@@ -281,8 +285,8 @@ def everything(db: Session) -> list[int]:
     return list(
         db.execute(
             text(
-                "SELECT id FROM public.products WHERE is_active "
-                "OR id IN (SELECT product_id FROM studio.publications) ORDER BY id"
+                "SELECT id FROM studio.products WHERE deleted_at IS NULL AND (is_active "
+                "OR id IN (SELECT product_id FROM studio.publications)) ORDER BY id"
             )
         ).scalars()
     )
@@ -400,7 +404,7 @@ def after_checks(engine: Engine, storage: Storage) -> int:
             text(
                 "SELECT DISTINCT a.product_id, j.engine_code FROM studio.assets a "
                 "JOIN studio.generation_jobs j ON j.id = a.job_id "
-                "WHERE a.status = 'needs_correction' AND j.protocol >= 2 AND j.status = 'succeeded' "
+                "WHERE a.status = 'needs_correction' AND a.deleted_at IS NULL AND j.protocol >= 2 AND j.status = 'succeeded' "
                 "AND NOT jsonb_exists(j.params, 'gpu_test') "  # a test is measured, not repeated
                 "AND j.id = (SELECT id FROM studio.generation_jobs l WHERE l.product_id = a.product_id "
                 "            ORDER BY created_at DESC LIMIT 1)"

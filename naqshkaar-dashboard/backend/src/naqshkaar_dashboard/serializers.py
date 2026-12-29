@@ -139,6 +139,7 @@ def asset(a: Asset) -> dict[str, Any]:
         "approved_with": a.approved_with,
         "shown_as_a_box": bool(a.distortion and round(a.distortion, 6) > get_settings().distortion_fail),
         "reject_reason": a.reject_reason,
+        "uploaded_by": a.uploaded_by,
         "fitted": bool(a.fit_path),
         "checks": a.checks or [],
         "fitted_extents_m": a.fitted_extents_m,
@@ -154,6 +155,11 @@ def asset(a: Asset) -> dict[str, Any]:
         "reviewed_at": _iso(a.reviewed_at),
         "created_at": _iso(a.created_at),
     }
+
+
+def mask_version(p: ProductPicture) -> str:
+    """Which outline this is: a save names the one it was made from."""
+    return (p.mask_path or "").rsplit("/", 1)[-1][:12]
 
 
 def picture(p: ProductPicture, asked: list) -> dict[str, Any]:
@@ -173,6 +179,7 @@ def picture(p: ProductPicture, asked: list) -> dict[str, Any]:
         "original_url": f"/api/pictures/{p.id}/original" if p.stored_path else None,
         "cutout_url": f"/api/pictures/{p.id}/cutout?v={version}" if p.cutout_path else None,
         "mask_url": f"/api/pictures/{p.id}/mask?v={version}" if p.mask_path else None,
+        "mask_version": mask_version(p),
         "corners": (p.cutout_meta or {}).get("corners"),
         "made_by": (p.cutout_meta or {}).get("made_by"),
         "edited_by": (p.cutout_meta or {}).get("edited_by"),
@@ -183,4 +190,9 @@ def picture(p: ProductPicture, asked: list) -> dict[str, Any]:
         "asks_about_set": any(q.code == "set" and not q.answered for q in asked),
         "problems": pictures.problems(p, asked),
         "error": p.error,
+        "origin": p.origin,
+        "file_name": p.file_name,
+        "added_by": p.added_by,
+        "mark": "main" if p.chosen else p.mark,
+        "position": p.position,
     }

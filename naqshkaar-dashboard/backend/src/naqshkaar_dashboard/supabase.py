@@ -96,6 +96,10 @@ class Supabase:
             raise SupabaseError(f"update the product row: row {row_id} no longer exists in Supabase")
         return rows[0]
 
+    def delete_row(self, row_id: str) -> None:
+        """Nothing to delete is fine: that is what was wanted."""
+        self._request("DELETE", f"/rest/v1/{self.table}", "delete the product row", params={"id": f"eq.{row_id}"})
+
     def all_rows(self) -> list[dict]:
         rows: list[dict] = []
         while True:

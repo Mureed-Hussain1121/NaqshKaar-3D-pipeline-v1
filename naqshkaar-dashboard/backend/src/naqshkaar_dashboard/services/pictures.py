@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from naqshkaar_dashboard import cutout, images, scraper
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import ProductPicture
-from naqshkaar_dashboard.services import questions
+from naqshkaar_dashboard.services import history, questions
 from naqshkaar_dashboard.services.jobs import JobError, category_slug, get_product
 from naqshkaar_dashboard.services.questions import Question
 from naqshkaar_dashboard.storage import Storage
@@ -108,7 +108,7 @@ def worth(p: ProductPicture, asked: list[Question]) -> tuple:
     """What kind of picture it is, the best kind first: a real photo of this product only, large, in a studio, without
     sizes drawn on it. Pictures the store removed come last."""
     codes = {q.code for q in asked}
-    return not p.listed, bool(p.error), "ai" in codes, "shared" in codes, too_small(p), "scene" in codes, _measured(p)
+    return not p.listed or p.mark == "not_this", bool(p.error), "ai" in codes, "shared" in codes, too_small(p), "scene" in codes, _measured(p)
 
 
 def best_first(p: ProductPicture, asked: list[Question]) -> tuple:
@@ -128,7 +128,7 @@ def all_of(db: Session, product_id: int) -> list[ProductPicture]:
 def to_fetch(rows: list[ProductPicture]) -> list[ProductPicture]:
     """The pictures that can be used, by what is known before downloading: real and large ones. Only when there are
     none, the next best: a person has to look at something."""
-    listed = [p for p in rows if p.listed]
+    listed = [p for p in rows if p.listed and p.mark != "not_this"]
     real = [p for p in listed if not p.ai_mark]
     large = [p for p in real if not too_small(p)]
     return (large or real or listed)[: get_settings().pictures_per_product]
@@ -156,13 +156,15 @@ def sync(db: Session, product_id: int) -> list[ProductPicture]:
                 product_id=product_id, source_url=url, scores={}, cutout_meta={}, chosen=False, confirmed={}
             )
             db.add(picture)
-        picture.position, picture.listed = row.position, True
+        if "order" not in (picture.confirmed or {}):
+            picture.position = row.position
+        picture.listed = True
         picture.ai_mark = "named" if (picture.scores or {}).get("file_says_ai") else row.ai_mark
         if not picture.stored_path:
             picture.width_px, picture.height_px = row.width_px, row.height_px  # as the store states it
     on_page = {row.source_url for row in listed}
     for url, picture in rows.items():
-        if url not in on_page:
+        if url not in on_page and picture.origin == "store":
             picture.listed = False
     db.flush()
     return all_of(db, product_id)
@@ -299,7 +301,7 @@ def preselect(db: Session, product_id: int) -> ProductPicture | None:
     now = next((p for p in rows if p.chosen), None)
     if now is not None and now.chosen_by:
         return now
-    usable = [p for p in rows if p.listed and p.stored_path and not p.error]
+    usable = [p for p in rows if p.listed and p.stored_path and not p.error and p.mark != "not_this"]
     kind = worth(usable[0], asked[usable[0].id]) if usable else None
     same = [p for p in usable if worth(p, asked[p.id]) == kind]  # only as good a kind: a cut-out alone is no reason
     # one whose cut-out is good, else one nobody has cut out yet: a cut-off sofa is no reason to stop looking
@@ -327,7 +329,38 @@ def set_chosen(db: Session, picture: ProductPicture, by: str | None) -> None:
 def choose(db: Session, picture: ProductPicture, by: str) -> None:
     if picture.error or not picture.stored_path:
         raise JobError("This picture could not be used: " + (picture.error or "not downloaded yet"), 409)
+    if picture.mark == "not_this":
+        picture.mark = None  # chosen after all
     set_chosen(db, picture, by)
+
+
+def set_order(db: Session, product_id: int, picture_ids: list[int], by: str) -> None:
+    """The order a person wants to see them in. It must name every picture once."""
+    rows = {p.id: p for p in db.scalars(select(ProductPicture).where(ProductPicture.product_id == product_id))}
+    if sorted(picture_ids) != sorted(rows):
+        raise JobError("The pictures changed meanwhile: load the page again", 409)
+    for n, picture_id in enumerate(picture_ids):
+        rows[picture_id].position = n
+        rows[picture_id].confirmed = {**(rows[picture_id].confirmed or {}), "order": {"by": by}}
+    db.flush()
+    history.note(db, by, "picture_moved", product_id=product_id, after=picture_ids)
+
+
+def mark(db: Session, picture: ProductPicture, what: str | None, by: str) -> None:
+    """main: models are made from it and the app shows it. side: another side of the same product. not_this: something
+    else, never used again. None: nothing is known."""
+    before = "main" if picture.chosen else picture.mark
+    if what == "main":
+        picture.mark = None
+        choose(db, picture, by)
+    else:
+        picture.mark = what
+        if picture.chosen:
+            picture.chosen, picture.chosen_by = False, None
+            db.flush()
+            if what is not None:
+                preselect(db, picture.product_id)
+    history.note(db, by, "picture_marked", product_id=picture.product_id, ref=picture.id, before=before, after=what)
 
 
 def accept(db: Session, picture: ProductPicture, by: str, *, set_answer: str | None = None) -> None:

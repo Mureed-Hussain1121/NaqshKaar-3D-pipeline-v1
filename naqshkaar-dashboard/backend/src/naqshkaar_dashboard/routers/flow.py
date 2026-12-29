@@ -16,7 +16,16 @@ from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import get_db, get_engine
 from naqshkaar_dashboard.deps import require_admin, storage_dep
 from naqshkaar_dashboard.models import MAX_CANDIDATES, ApiKey, Asset, ProductPicture
-from naqshkaar_dashboard.services import assets, catalogue, flow, jobs, make, pictures, questions
+from naqshkaar_dashboard.services import (
+    assets,
+    catalogue,
+    flow,
+    history,
+    jobs,
+    make,
+    pictures,
+    questions,
+)
 from naqshkaar_dashboard.storage import Storage
 
 router = APIRouter(prefix="/api", tags=["flow"], dependencies=[Depends(require_admin)])
@@ -48,7 +57,7 @@ def _refuse(exc: jobs.JobError) -> HTTPException:
 
 def _picture(db: Session, picture_id: int) -> ProductPicture:
     picture = db.get(ProductPicture, picture_id)
-    if picture is None:
+    if picture is None or picture.deleted_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such picture")
     return picture
 
@@ -116,6 +125,7 @@ def choose(picture_id: int, db: Session = Depends(get_db), key: ApiKey = Depends
     picture = _picture(db, picture_id)
     try:
         pictures.choose(db, picture, key.name)
+        history.note(db, key.name, "picture_chosen", product_id=picture.product_id, ref=picture.id)
     except jobs.JobError as exc:
         raise _refuse(exc) from exc
     db.commit()
@@ -130,6 +140,7 @@ def accept(
     picture = _picture(db, picture_id)
     try:
         pictures.accept(db, picture, key.name, set_answer=body.set_answer if body else None)
+        history.note(db, key.name, "picture_accepted", product_id=picture.product_id, ref=picture.id)
     except jobs.JobError as exc:
         raise _refuse(exc) from exc
     db.commit()
@@ -140,6 +151,7 @@ def accept(
 def save_mask(
     picture_id: int,
     file: UploadFile = File(..., description="PNG with the picture's shape; only its transparency is used"),
+    base: str | None = Query(default=None, max_length=80, description="the outline it was made from (`mask_version`)"),
     db: Session = Depends(get_db),
     storage: Storage = Depends(storage_dep),
     key: ApiKey = Depends(require_admin),
@@ -150,7 +162,11 @@ def save_mask(
     if len(data) > limit:
         raise HTTPException(413, "The mask is too large")
     try:
+        if base is not None and picture.mask_path and base != serializers.mask_version(picture):
+            who = (picture.cutout_meta or {}).get("edited_by") or "the dashboard"
+            raise jobs.JobError(f"Changed by {who} {history.ago(picture.updated_at)}. Load it again, then change it.", 409)
         pictures.save_mask(db, storage, picture, data, key.name)
+        history.note(db, key.name, "mask_saved", product_id=picture.product_id, ref=picture.id)
     except jobs.JobError as exc:
         raise _refuse(exc) from exc
     db.commit()
@@ -261,6 +277,6 @@ def photo_picture(asset_id: uuid.UUID, db: Session = Depends(get_db), storage: S
 def web_file(asset_id: uuid.UUID, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)):
     """The light file: exactly what the app will load."""
     asset = db.get(Asset, asset_id)
-    if asset is None or not asset.web_path or not storage.exists(asset.web_path):
+    if asset is None or asset.deleted_at is not None or not asset.web_path or not storage.exists(asset.web_path):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "There is no light file for this model")
     return FileResponse(storage.path(asset.web_path), media_type="model/gltf-binary", filename=f"{asset.id}.glb")

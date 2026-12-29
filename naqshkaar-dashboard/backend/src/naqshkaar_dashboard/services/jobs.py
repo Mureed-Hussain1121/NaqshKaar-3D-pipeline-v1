@@ -61,7 +61,7 @@ def _append_log(job: GenerationJob, line: str | None) -> None:
 
 def get_product(db: Session, product_id: int) -> RowMapping | None:
     return (
-        db.execute(select(scraper.products).where(scraper.products.c.id == product_id))
+        db.execute(select(scraper.catalogue).where(scraper.catalogue.c.id == product_id))
         .mappings()
         .first()
     )
@@ -197,6 +197,29 @@ def cancel_job(job: GenerationJob) -> None:
     _append_log(job, "[dashboard] cancelled")
 
 
+def first(db: Session, job: GenerationJob) -> None:
+    """Before every other waiting job."""
+    if job.status != "queued":
+        raise JobError(f"Only a waiting job can be moved; this one is {job.status}", 409)
+    top = db.scalar(select(func.max(GenerationJob.priority)).where(GenerationJob.status == "queued", GenerationJob.id != job.id))
+    if top is not None and job.priority <= top:
+        job.priority = min(top + 1, 32000)
+
+
+def times(db: Session) -> list[dict[str, Any]]:
+    """The middle time of finished jobs, per model, for each engine and quality that was used."""
+    rows = db.execute(
+        text(
+            "SELECT engine_code, coalesce(params->>'quality', 'normal') AS quality, count(*) AS jobs, "
+            "percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM finished_at - coalesce(started_at, claimed_at)) "
+            "  / greatest(1, (SELECT count(*) FROM studio.assets a WHERE a.job_id = j.id))) AS seconds "
+            "FROM studio.generation_jobs j WHERE status = 'succeeded' AND finished_at IS NOT NULL "
+            "AND coalesce(started_at, claimed_at) IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2"
+        )
+    ).mappings()
+    return [{"engine": r["engine_code"], "quality": r["quality"], "jobs": r["jobs"], "seconds": round(float(r["seconds"]))} for r in rows]
+
+
 def retry_job(db: Session, storage: Storage, job: GenerationJob) -> GenerationJob:
     """Run a finished job again as a NEW job: same engine, settings and cut-outs, but the product's CURRENT dimensions.
     A job of the old kind, made from the store's raw photo, has no cut-out: services/make.py makes one first."""
@@ -264,7 +287,7 @@ def claim_next_job(db: Session, worker_id: str, engines: list[str]) -> Generatio
             """
             SELECT j.id FROM studio.generation_jobs j
             JOIN studio.engines e ON e.code = j.engine_code AND e.is_enabled
-            WHERE j.status = 'queued' AND j.engine_code = ANY(CAST(:engines AS text[]))
+            WHERE j.status = 'queued' AND j.deleted_at IS NULL AND j.engine_code = ANY(CAST(:engines AS text[]))
             ORDER BY j.priority DESC, j.created_at
             FOR UPDATE OF j SKIP LOCKED
             LIMIT 1

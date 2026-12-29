@@ -35,6 +35,7 @@ else:
 class Verdict:
     ok: bool
     message: str
+    readable: bool = True  # False: the app cannot open it at all, whatever its size
 
 
 def _python(repo: Path) -> Path | None:
@@ -52,7 +53,7 @@ def check(glb: Path, width_cm: str, depth_cm: str, height_cm: str) -> Verdict:
     python = _python(repo)
     if python is None or not (repo / "backend" / "app" / "ingestion" / "glb.py").is_file():
         return Verdict(False, f"Naqshkaar's own check could not run: its repository (with `uv sync` done) is not at {repo}. "
-                              "Set APP_REPO in backend/.env.")  # fmt: skip
+                              "Set APP_REPO in backend/.env.", readable=False)  # fmt: skip
     # only what Python needs: neither this dashboard's keys nor its database go to the other process
     keep = ("SYSTEMROOT", "PATH", "TEMP", "TMP", "HOME", "USERPROFILE")
     environment = {k: v for k, v in os.environ.items() if k.upper() in keep}
@@ -61,8 +62,9 @@ def check(glb: Path, width_cm: str, depth_cm: str, height_cm: str) -> Verdict:
         cwd=repo / "backend", env=environment, capture_output=True, text=True, timeout=120,
     )  # fmt: skip
     if done.returncode != 0:
-        return Verdict(False, f"Naqshkaar's own check stopped: {done.stderr.strip()[-300:]}")
+        return Verdict(False, f"Naqshkaar's own check stopped: {done.stderr.strip()[-300:]}", readable=False)
     answer = json.loads(done.stdout)
     if answer["ok"]:
         return Verdict(True, "Naqshkaar accepts the file")
-    return Verdict(False, "Naqshkaar would refuse this file: " + (answer.get("why") or f"size ratios {answer['ratios']}"))
+    why = answer.get("why")
+    return Verdict(False, "Naqshkaar would refuse this file: " + (why or f"size ratios {answer['ratios']}"), readable=not why)
