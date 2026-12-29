@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { explainReason, formatPrice, formatSize, labToCss, relativeTime, sizedImage } from "./format";
+import { duration, explainReason, feet, formatPrice, formatSize, labToCss, relativeTime, sizedImage } from "./format";
 
 describe("explainReason", () => {
   it("names the suggested category and gives the exact fix", () => {
@@ -53,5 +53,23 @@ describe("labToCss", () => {
     expect(labToCss([0, 0, 0])).toBe("rgb(0 0 0)");
     expect(labToCss([100, 0, 0])).toBe("rgb(255 255 255)");
     expect(labToCss([32.8, 25.1, 18.1])).toBe("rgb(120 60 50)");
+  });
+});
+
+describe("how long and how big, in words", () => {
+  it.each([
+    [0, "1 s"], [1.4, "1 s"], [89, "89 s"], [90, "2 min"], [600, "10 min"], [3569, "59 min"], [3600, "1 h 0 min"], [4200, "1 h 10 min"], [90000, "25 h 0 min"],
+  ])("%s seconds are %s", (seconds, words) => {
+    expect(duration(seconds)).toBe(words);
+  });
+
+  it.each([
+    [188, "6′ 2″"], [30.48, "1′"], [29, "11″"], [182.88, "6′"], [0, "0″"],
+  ])("%s cm are %s", (cm, words) => {
+    expect(feet(cm)).toBe(words);
+  });
+
+  it("never says twelve inches", () => {
+    for (let cm = 1; cm < 400; cm += 0.5) expect(feet(cm)).not.toContain("12″");
   });
 });
