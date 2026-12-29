@@ -22,7 +22,7 @@ from PIL import Image
 from sqlalchemy import RowMapping, func, select, text
 from sqlalchemy.orm import Session
 
-from naqshkaar_dashboard import scraper
+from naqshkaar_dashboard import parts, scraper
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import (
     ACTIVE_JOB_STATUSES,
@@ -59,12 +59,19 @@ def _append_log(job: GenerationJob, line: str | None) -> None:
         job.log = ((job.log or "") + line.rstrip() + "\n")[-MAX_LOG_CHARS:]
 
 
-def get_product(db: Session, product_id: int) -> RowMapping | None:
-    return (
-        db.execute(select(scraper.catalogue).where(scraper.catalogue.c.id == product_id))
-        .mappings()
-        .first()
-    )
+def get_product(db: Session, product_id: int, piece: str | None = None) -> RowMapping | None:
+    """The product as people see it, or one piece of a set as if it were a product (its name, category and size)."""
+    row = db.execute(select(scraper.catalogue).where(scraper.catalogue.c.id == product_id)).mappings().first()
+    if row is None or piece is None:
+        return row
+    slug = parts.others(row["components"]).get(piece, {}).get("category")
+    category = db.scalar(select(scraper.categories.c.id).where(scraper.categories.c.slug == slug)) if slug else None
+    return parts.as_product(row, piece, category)
+
+
+def product_of(db: Session, row: GenerationJob | ProductPicture | Asset) -> RowMapping | None:
+    """What a job, a picture or a model is of: the product, or the piece of it."""
+    return get_product(db, row.product_id, row.piece)
 
 
 def _snapshot_dimensions(job: GenerationJob, product: RowMapping) -> None:
@@ -99,10 +106,10 @@ def usable_engine(db: Session, engine_code: str) -> GenerationEngine:
     return engine
 
 
-def product_for_a_model(db: Session, product_id: int) -> RowMapping:
-    product = get_product(db, product_id)
+def product_for_a_model(db: Session, product_id: int, piece: str | None = None) -> RowMapping:
+    product = get_product(db, product_id, piece)
     if product is None:
-        raise JobError(f"No product with id {product_id}", 404)
+        raise JobError(f"This set has no piece “{piece}”" if piece else f"No product with id {product_id}", 404)
     if not product["is_active"]:
         raise JobError("This product is no longer listed by the store (inactive)", 409)
     return product
@@ -123,7 +130,7 @@ def create_picture_job(
     """The one way to make a job: the worker gets the cut-out of the picture (and of up to three `more` of the same
     product, from other sides) and may send several candidates. Pictures without a cut-out: services/make.py. What only
     a person can say about a picture stops nothing here: it is written on the model (assets.check_asset)."""
-    product = product_for_a_model(db, picture.product_id)
+    product = product_for_a_model(db, picture.product_id, picture.piece)
     engine = usable_engine(db, engine_code)
     chosen = [picture, *more]
     if len({p.id for p in chosen}) != len(chosen):
@@ -132,6 +139,8 @@ def create_picture_job(
     check_number(engine, len(chosen), params)
     if any(p.product_id != picture.product_id for p in chosen):
         raise JobError("The pictures belong to different products")
+    if any(p.piece != picture.piece for p in chosen):
+        raise JobError("The pictures show different pieces of the set: make one model per piece")
     if any(not p.cutout_path or not storage.exists(p.cutout_path) for p in chosen):
         raise JobError("The picture has no cut-out yet", 409)
     count = get_settings().candidates if candidates is None else candidates
@@ -150,7 +159,7 @@ def create_picture_job(
             with Image.open(storage.path(p.cutout_path)) as img:
                 sizes.append(img.size)
     job = GenerationJob(
-        product_id=picture.product_id, engine_code=engine.code, status="queued", priority=priority,
+        product_id=picture.product_id, piece=picture.piece, engine_code=engine.code, status="queued", priority=priority,
         protocol=2, candidates=count, picture_id=picture.id, params=settings,
         attempts=0, max_attempts=get_settings().job_max_attempts, progress=0.0, runtime_meta={}, log="",
     )  # fmt: skip
@@ -181,6 +190,7 @@ def _further_cutouts(db: Session, storage: Storage, picture: ProductPicture) -> 
     rows = db.scalars(
         select(ProductPicture)
         .where(ProductPicture.product_id == picture.product_id, ProductPicture.id != picture.id,
+               ProductPicture.piece.is_not_distinct_from(picture.piece),
                ProductPicture.cutout_path.is_not(None))
         .order_by(ProductPicture.score.desc().nulls_last(), ProductPicture.position)
     ).all()  # fmt: skip
@@ -227,11 +237,11 @@ def retry_job(db: Session, storage: Storage, job: GenerationJob) -> GenerationJo
         raise JobError(f"Only a finished job can be run again; this one is {job.status}", 409)
     if made_from_a_raw_photo(job):
         raise JobError("This job was made from the raw photo: its background has to be removed first", 409)
-    product = product_for_a_model(db, job.product_id)
+    product = product_for_a_model(db, job.product_id, job.piece)
     if any(not storage.exists(i.stored_path) for i in job.inputs):
         raise JobError("The pictures of this job are gone; make the model from a picture instead", 409)
     new = GenerationJob(
-        product_id=job.product_id, engine_code=usable_engine(db, job.engine_code).code, status="queued", priority=job.priority,
+        product_id=job.product_id, piece=job.piece, engine_code=usable_engine(db, job.engine_code).code, status="queued", priority=job.priority,
         params=dict(job.params or {}), protocol=job.protocol, candidates=job.candidates, picture_id=job.picture_id,
         attempts=0, max_attempts=get_settings().job_max_attempts, progress=0.0, runtime_meta={}, log="",
     )  # fmt: skip
@@ -322,7 +332,7 @@ def category_slug(db: Session, category_id: int | None) -> str | None:
 def job_payload(db: Session, job: GenerationJob) -> dict[str, Any]:
     """What a worker receives. Protocol 2 only ADDS to the v1 studio's shape, so a v1 worker can take any job: it
     sends one model through /result and never looks at the new fields. A protocol 1 job looks exactly as before."""
-    product = get_product(db, job.product_id) or {}
+    product = product_of(db, job) or {}
     dims = {
         axis: (float(value) / 100 if value is not None else None)
         for axis, value in (
@@ -452,6 +462,7 @@ def accept_candidate(
     asset = Asset(
         id=asset_id,
         product_id=job.product_id,
+        piece=job.piece,
         job_id=job.id,
         candidate=candidate,
         picture_id=job.picture_id,

@@ -154,6 +154,7 @@ class GenerationJob(Base):
         server_default=text("gen_random_uuid()"),
     )  # fmt: skip
     product_id: Mapped[int] = mapped_column(BigInteger, index=True)  # FK in the migration
+    piece: Mapped[str | None] = mapped_column(Text)  # of a set (parts.py); None: the product itself, a set's main piece
     engine_code: Mapped[str] = mapped_column(ForeignKey("studio.engines.code"))
     status: Mapped[str] = mapped_column(Text, server_default=text("'queued'"))
     priority: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
@@ -212,11 +213,12 @@ class ProductPicture(Base):
     __tablename__ = "product_pictures"
     __table_args__ = (
         UniqueConstraint("product_id", "source_url"),
-        Index("ix_product_pictures_chosen", "product_id", unique=True, postgresql_where=text("chosen")),
+        Index("ix_product_pictures_chosen", "product_id", text("coalesce(piece, '')"), unique=True, postgresql_where=text("chosen")),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     product_id: Mapped[int] = mapped_column(BigInteger)  # FK in the migration
+    piece: Mapped[str | None] = mapped_column(Text)  # of a set (parts.py); None: the product itself, a set's main piece
     source_url: Mapped[str] = mapped_column(Text)
     position: Mapped[int] = mapped_column(SmallInteger, server_default=text("0"))
     listed: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))  # still on the page
@@ -235,7 +237,7 @@ class ProductPicture(Base):
     ai_mark: Mapped[str | None] = mapped_column(Text)  # named | probable: an AI made it (services/questions.py)
     confirmed: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))  # a person's answers
     error: Mapped[str | None] = mapped_column(Text)
-    origin: Mapped[str] = mapped_column(Text, server_default=text("'store'"))  # store | upload
+    origin: Mapped[str] = mapped_column(Text, server_default=text("'store'"))  # store | upload | set: cut out of the set's photo
     file_name: Mapped[str | None] = mapped_column(Text)  # as the person called it; only shown, never a path
     added_by: Mapped[str | None] = mapped_column(Text)
     mark: Mapped[str | None] = mapped_column(Text)  # side: another side of it | not_this: something else
@@ -299,6 +301,7 @@ class Asset(Base):
     picture_id: Mapped[int | None] = mapped_column(
         ForeignKey("studio.product_pictures.id", ondelete="SET NULL")
     )
+    piece: Mapped[str | None] = mapped_column(Text)  # of a set (parts.py); None: the product itself, a set's main piece
     engine_code: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default=text("'received'"))
     glb_path: Mapped[str] = mapped_column(Text)

@@ -15,7 +15,7 @@ from naqshkaar_dashboard.db import get_db
 from naqshkaar_dashboard.deps import image_client, require_admin, storage_dep, supabase_dep
 from naqshkaar_dashboard.models import ApiKey, Asset
 from naqshkaar_dashboard.services import assets, bulk, edits, history, publish, tasks
-from naqshkaar_dashboard.services.jobs import JobError, get_product
+from naqshkaar_dashboard.services.jobs import JobError, get_product, product_of
 from naqshkaar_dashboard.storage import Storage
 from naqshkaar_dashboard.supabase import Supabase
 
@@ -64,7 +64,7 @@ def _asset(db: Session, asset_id: uuid.UUID) -> Asset:
 
 
 def _note(db: Session, asset: Asset, who: str, what: str, **more) -> None:
-    product = get_product(db, asset.product_id)
+    product = product_of(db, asset) or get_product(db, asset.product_id)
     history.note(db, who, what, product_id=asset.product_id, ref=asset.id, title=product["title"] if product else None, **more)
 
 

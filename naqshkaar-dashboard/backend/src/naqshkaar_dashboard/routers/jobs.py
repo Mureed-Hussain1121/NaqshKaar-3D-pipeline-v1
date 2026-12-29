@@ -105,8 +105,13 @@ def list_jobs(
     titles = _titles(db, {j.product_id for j in rows})
     return {
         "total": total,
-        "items": [serializers.job(j, product_title=titles.get(j.product_id)) for j in rows],
+        "items": [serializers.job(j, product_title=_named(titles, j)) for j in rows],
     }
+
+
+def _named(titles: dict[int, str], job: GenerationJob) -> str | None:
+    title = titles.get(job.product_id)
+    return f"{title}: {job.piece}" if title and job.piece else title
 
 
 def _titles(db: Session, product_ids: set[int]) -> dict[int, str]:
@@ -123,7 +128,7 @@ def _titles(db: Session, product_ids: set[int]) -> dict[int, str]:
 @router.get("/jobs/{job_id}")
 def get_job(job_id: uuid.UUID, db: Session = Depends(get_db)):
     job = _job_or_404(db, job_id)
-    return serializers.job(job, detail=True, product_title=_titles(db, {job.product_id}).get(job.product_id))
+    return serializers.job(job, detail=True, product_title=_named(_titles(db, {job.product_id}), job))
 
 
 @router.post("/jobs/{job_id}/cancel")

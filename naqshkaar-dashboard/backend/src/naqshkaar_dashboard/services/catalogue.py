@@ -17,6 +17,8 @@ from typing import Any
 from sqlalchemy import RowMapping, text
 from sqlalchemy.orm import Session
 
+from naqshkaar_dashboard import parts
+
 STATUSES_3D = (
     "none", "generating", "model_ready", "needs_correction", "failed", "approved", "published",
 )
@@ -24,19 +26,19 @@ STATUSES_3D = (
 _CTE = """
 WITH latest_job AS (
     SELECT DISTINCT ON (product_id) product_id, status
-    FROM studio.generation_jobs WHERE deleted_at IS NULL ORDER BY product_id, created_at DESC
+    FROM studio.generation_jobs WHERE deleted_at IS NULL AND piece IS NULL ORDER BY product_id, created_at DESC
 ), latest_asset AS (
     -- of the latest try; when it brought several candidates, the one a person should look at first
     SELECT DISTINCT ON (a.product_id) a.product_id, a.id, a.status
     FROM studio.assets a LEFT JOIN studio.generation_jobs j ON j.id = a.job_id
-    WHERE a.deleted_at IS NULL
+    WHERE a.deleted_at IS NULL AND a.piece IS NULL
     ORDER BY a.product_id, coalesce(j.created_at, a.created_at) DESC,
              array_position(ARRAY['approved', 'in_review', 'received', 'checking', 'needs_correction', 'stale',
                                   'rejected'], a.status),
              (a.metrics->>'score')::float DESC NULLS LAST, a.candidate
 ), approved AS (
     SELECT DISTINCT ON (product_id) product_id, id
-    FROM studio.assets WHERE status = 'approved' AND deleted_at IS NULL
+    FROM studio.assets WHERE status = 'approved' AND deleted_at IS NULL AND piece IS NULL
     ORDER BY product_id, reviewed_at DESC NULLS LAST, created_at DESC
 ), published AS (
     -- how the product stands in the app: the latest thing done to its row that worked
@@ -50,11 +52,11 @@ WITH latest_job AS (
 ), shown AS (
     -- the picture a person chose or brought, for products without one on a store's page
     SELECT DISTINCT ON (product_id) product_id, id
-    FROM studio.product_pictures WHERE origin = 'upload' AND deleted_at IS NULL AND mark IS DISTINCT FROM 'not_this'
+    FROM studio.product_pictures WHERE origin = 'upload' AND deleted_at IS NULL AND piece IS NULL AND mark IS DISTINCT FROM 'not_this'
     ORDER BY product_id, chosen DESC, position, id
 ), active_jobs AS (
     SELECT product_id, count(*) AS n FROM studio.generation_jobs
-    WHERE status IN ('queued', 'claimed', 'running') AND deleted_at IS NULL GROUP BY product_id
+    WHERE status IN ('queued', 'claimed', 'running') AND deleted_at IS NULL AND piece IS NULL GROUP BY product_id
 ), catalogue AS (
     SELECT p.id, p.title, p.brand, p.price, p.currency, p.in_stock,
            p.width_cm, p.depth_cm, p.height_cm, p.dimension_source, p.dimension_confidence,
@@ -179,7 +181,8 @@ def summary(row: RowMapping) -> dict[str, Any]:
         "selected": row["selected"],
         "line_id": row["line_id"],
         "variant_label": row["variant_label"],
-        "components": row["components"],
+        "components": [{**part, "key": key} for key, part in parts.keyed(row["components"])] or None,
+        "pieces": parts.how_many(row) if row["components"] else 1,  # "set, 3 pieces" in every list
         "in_the_bin": row["deleted_at"] is not None,
         "image_count": row["image_count"],
         "status_3d": row["status_3d"],

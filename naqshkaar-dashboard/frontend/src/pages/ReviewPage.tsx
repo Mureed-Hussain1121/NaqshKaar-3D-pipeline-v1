@@ -9,7 +9,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 
 import { api } from "../api";
 import CutoutEditor from "../components/CutoutEditor";
-import { LazyModelStage } from "../components/LazyModelViewer";
+import { LazyModelStage, LazySetStage } from "../components/LazyModelViewer";
 import PhotoComparison from "../components/PhotoComparison";
 import { ASSET_STATUS, explainReason, formatBytes, formatPrice, formatSize, sizedImage, small } from "../format";
 import { IconAlertTriangle, IconCheck, IconDownload, IconKeyboard, IconRefresh, IconRotateClockwise, IconTrash, IconX } from "../icons";
@@ -26,6 +26,7 @@ const SET_ANSWERS: [SetAnswer, string][] = [
   ["main_part", "The cut-out shows only the main piece"],
   ["whole_set", "The size covers the whole set"],
 ];
+const idOf = (i: ReviewItem) => (i.piece ? `${i.product.id} ${i.piece}` : String(i.product.id));
 const tryName = (a: Asset) => (a.uploaded_by ? "Uploaded" : `Try ${a.candidate + 1}`) + (a.job_id ? ` (${a.job_id.slice(0, 4)})` : "");
 const ORDER = { fail: 0, warn: 1, pass: 2, pending: 3 } as const;
 
@@ -63,25 +64,43 @@ function Numbers({ a }: { a: Asset }) {
   );
 }
 
+/** The set as the app will place it, while one of its pieces is looked at. */
+function WholeSet({ productId }: { productId: number }) {
+  const [open, setOpen] = useState(false);
+  const set = useQuery({ queryKey: ["set", productId], queryFn: () => api.set(productId), enabled: open });
+  return (
+    <>
+      <Button variant="default" onClick={() => setOpen(true)}>See the whole set</Button>
+      <Modal opened={open} onClose={() => setOpen(false)} size="xl" centered title="The set as the app places it">
+        {set.isPending && <Skeleton h={440} />}
+        {set.data?.placed && <LazySetStage placed={set.data.placed} height={440} />}
+        {set.data && !set.data.placed && <Text size="sm">{set.data.pieces.length ? "A piece has no size yet: the app cannot place the set." : "Its pieces are not written down yet: add them on the product's page."}</Text>}
+        <Button mt="sm" variant="subtle" component={Link} to={`/products/${productId}?tab=${set.data?.pieces.length ? "set" : "details"}`}>To its pieces</Button>
+      </Modal>
+    </>
+  );
+}
+
 export default function ReviewPage() {
   const { productId } = useParams();
   const [search] = useSearchParams();
   const onlyPictures = search.get("only") === "pictures";
   const only = productId ? Number(productId) : null;
+  const onlyPiece = search.get("piece");
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const list = useQuery({
-    queryKey: ["review", only],
-    queryFn: () => (only ? api.reviewOne(only) : api.reviewList(false)),
+    queryKey: ["review", only, onlyPiece],
+    queryFn: () => (only ? api.reviewOne(only, onlyPiece) : api.reviewList(false)),
     refetchInterval: 15_000,
   });
   const items = useMemo(() => (list.data?.items ?? []).filter((i) => !onlyPictures || i.step.stage !== "generated"), [list.data, onlyPictures]);
   const reasons = Object.entries(list.data?.reject_reasons ?? {});
 
-  const [currentId, setCurrentId] = useState<number | null>(null);
+  const [currentId, setCurrentId] = useState<string | null>(null); // a product, or one piece of a set
   // by id, never by place: the order changes whenever a model is checked again
   const [candidateId, setCandidateId] = useState<string | null>(null);
-  const [left, setLeft] = useState<{ id: number; at: number } | null>(null);
+  const [left, setLeft] = useState<{ id: string; at: number } | null>(null);
   const [compare, setCompare] = useState(false);
   const [frontOf, setFrontOf] = useState<string | null>(null);
   const [box, setBox] = useState(true);
@@ -96,14 +115,14 @@ export default function ReviewPage() {
   const [help, setHelp] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
 
-  const index = items.findIndex((i) => i.product.id === currentId);
+  const index = items.findIndex((i) => idOf(i) === currentId);
   // A model that was turned leaves the list until it is checked. The page stays on it: the next key must never act on
   // a product the reviewer has not looked at.
   // Just finished with: the list on screen is older than that, so it is not the first one again.
-  const first = items.find((i) => i.product.id !== left?.id || list.dataUpdatedAt !== left.at);
+  const first = items.find((i) => idOf(i) !== left?.id || list.dataUpdatedAt !== left.at);
   const away = useQuery({
     queryKey: ["review", "one", currentId], // not ["review", null]: that is the list's own
-    queryFn: () => api.reviewOne(currentId!),
+    queryFn: () => { const [id, ...piece] = currentId!.split(" "); return api.reviewOne(Number(id), piece.join(" ") || null); },
     enabled: currentId !== null && list.isSuccess && index < 0,
     refetchInterval: 3_000,
   });
@@ -113,7 +132,7 @@ export default function ReviewPage() {
   const place = item && asset ? item.candidates.indexOf(asset) : 0;
   const picture = item?.pictures.find((p) => p.chosen) ?? item?.pictures[0];
   const open = (next: ReviewItem | undefined) => {
-    setCurrentId(next?.product.id ?? null);
+    setCurrentId(next ? idOf(next) : null);
     setCandidateId(null);
     setCompare(false);
     setBeside(null);
@@ -123,7 +142,7 @@ export default function ReviewPage() {
   };
   // Stay on this product and this candidate when the list is refreshed, whatever joined or moved.
   useEffect(() => {
-    if (currentId === null && first) setCurrentId(first.product.id);
+    if (currentId === null && first) setCurrentId(idOf(first));
   }, [first, currentId]);
   useEffect(() => {
     if (candidateId === null && asset) setCandidateId(asset.id);
@@ -131,11 +150,11 @@ export default function ReviewPage() {
 
   // Checked: ask for the list now, not at its next turn.
   useEffect(() => {
-    if (index < 0 && away.data && !checking) void queryClient.invalidateQueries({ queryKey: ["review", only] });
-  }, [index, away.data, checking, only, queryClient]);
+    if (index < 0 && away.data && !checking) void queryClient.invalidateQueries({ queryKey: ["review", only, onlyPiece] });
+  }, [index, away.data, checking, only, onlyPiece, queryClient]);
 
   const refresh = () => {
-    for (const key of [["review"], ["flow"], ["home"], ["products"], ["product"], ["stats"], ["publish"], ["jobs"], ["tasks"]]) {
+    for (const key of [["review"], ["flow"], ["home"], ["products"], ["product"], ["stats"], ["publish"], ["jobs"], ["tasks"], ["set"]]) {
       void queryClient.invalidateQueries({ queryKey: key });
     }
   };
@@ -145,7 +164,7 @@ export default function ReviewPage() {
       notifications.show({ color: "teal", message: done, autoClose: 2000 });
       if (leave) {
         if (only) navigate("/review");
-        if (item) setLeft({ id: item.product.id, at: list.dataUpdatedAt });
+        if (item) setLeft({ id: idOf(item), at: list.dataUpdatedAt });
         open(items[index + 1] ?? items[index - 1]);
         heading.current?.focus();
       }
@@ -185,7 +204,7 @@ export default function ReviewPage() {
   };
   const turn = (degrees: number) => asset && act.mutate({ run: () => api.turn(asset.id, degrees), done: `Turned ${degrees}°; it is checked again` });
   const regenerate = () =>
-    item && act.mutate({ run: () => api.regenerate(item.product.id, picture ? { picture_id: picture.id } : {}), done: item.is_flat ? "Built again" : picture?.cutout_url ? "A new job is queued" : "Removing the background first, about 35 seconds", leave: !item.is_flat });
+    item && act.mutate({ run: () => api.regenerate(item.product.id, { picture_id: picture?.id, piece: item.piece ?? undefined }), done: item.is_flat ? "Built again" : picture?.cutout_url ? "A new job is queued" : "Removing the background first, about 35 seconds", leave: !item.is_flat });
 
   const keys = (e: KeyboardEvent) => {
     const typing = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
@@ -411,7 +430,9 @@ export default function ReviewPage() {
           <Button variant="default" leftSection={<IconRefresh size={16} aria-hidden />} disabled={act.isPending || !picture} onClick={regenerate}>
             {item.is_flat ? "Build it again" : asset ? "Make it again" : "Make a model from this picture"}
           </Button>
-          {!item.is_flat && <Button variant="subtle" component={Link} to={`/generate/${p.id}`}>With other pictures…</Button>}
+          {item.piece ? <Button variant="subtle" component={Link} to={`/products/${p.id}?tab=set`}>Another way to this piece…</Button>
+            : !item.is_flat && <Button variant="subtle" component={Link} to={`/generate/${p.id}`}>With other pictures…</Button>}
+          {(item.piece || item.is_set) && <WholeSet productId={p.id} />}
           {p.review_reasons.length > 0 && p.review_reasons.map((r) => {
             const text = explainReason(r, p.id);
             return <Text key={r} size="xs" c="orange">{text.label}: {text.help}</Text>;

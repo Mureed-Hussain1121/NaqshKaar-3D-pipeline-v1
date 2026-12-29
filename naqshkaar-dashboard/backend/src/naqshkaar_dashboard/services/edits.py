@@ -133,7 +133,7 @@ def pieces(db: Session, value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list) or len(value) > 10:
         raise Refused("components", "At most 10 kinds of pieces")
     known = set(db.scalars(select(scraper.categories.c.slug)))
-    out = []
+    out: list[dict[str, Any]] = []
     for n, raw in enumerate(value, 1):
         if not isinstance(raw, dict):
             raise Refused("components", f"Piece {n} is not right")
@@ -252,6 +252,17 @@ def save(db: Session, product_id: int, changes: dict[str, Any], by: str, *, vers
             about[field] = {"by": by, "at": now_utc().isoformat(), "was": _store_value(store, field)}
         new = [values[c] for c in FIELDS[field]] if len(values) > 1 and field != "price" else values[FIELDS[field][0]]
         after[field] = history.plain(new)
+        if field == "components":
+            _follow_the_pieces(db, product, value, values["components"])
+            values = _size_of_the_main_piece(values["components"], product) if "size" not in changes else {}
+            if values and own:
+                direct.update(_own_columns(db, "size", values))
+            elif values:
+                for column, v in values.items():
+                    setattr(edit, column, v)
+                about["size"] = {"by": by, "at": now_utc().isoformat(), "was": _store_value(store, "size")}
+            if values:
+                before["size"], after["size"] = _store_value(product, "size"), history.plain(list(values.values()))
     if own and "retailer" in changes:
         name = _text("retailer", changes["retailer"], 40, needed=True)
         before["retailer"], after["retailer"] = product["retailer"], name
@@ -265,8 +276,30 @@ def save(db: Session, product_id: int, changes: dict[str, Any], by: str, *, vers
     edit.about = about
     _touched(edit, by)
     db.flush()
-    history.note(db, by, "pieces_changed" if set(after) == {"components"} else "product_changed", product_id=product_id,
+    history.note(db, by, "pieces_changed" if "components" in after and set(after) <= {"components", "size"} else "product_changed", product_id=product_id,
                  title=product["title"], before=before, after=after)  # fmt: skip
+
+
+def _follow_the_pieces(db: Session, product: RowMapping, sent: list[dict[str, Any]], written: list[dict[str, Any]]) -> None:
+    """Pictures and models of a piece stay with it when it gets another name: the page sends the old key as `was`."""
+    from naqshkaar_dashboard import parts
+    from naqshkaar_dashboard.services import pieces as models
+
+    keys = [k for k, _ in parts.keyed(written)]
+    moves = {str(raw["was"]): keys[n] for n, raw in enumerate(sent) if raw.get("was")}
+    models.renamed(db, product["id"], product["components"], written, moves)
+
+
+def _size_of_the_main_piece(components: list[dict[str, Any]], product: RowMapping) -> dict[str, Decimal]:
+    """The product's own size is that of its largest piece (contract/catalogue-product/v1). Empty: it is that already, or
+    no piece has a size."""
+    from naqshkaar_dashboard import parts
+
+    place = parts.main_place(components)
+    size = parts.size_cm(parts.keyed(components)[place][1]) if place is not None else None
+    if size is None or size == tuple(product[k] for k in SIZE):
+        return {}
+    return dict(zip(SIZE, size, strict=True))
 
 
 def _own_columns(db: Session, field: str, values: dict[str, Any]) -> dict[str, Any]:

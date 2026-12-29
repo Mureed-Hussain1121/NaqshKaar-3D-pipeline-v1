@@ -111,6 +111,7 @@ export default function Pictures({ productId, flat, fromStore }: { productId: nu
                   </Menu.Dropdown>
                 </Menu>
               </Group>
+              {p.piece && <Text size="xs" c="dimmed">Shows only: {p.piece}</Text>}
               {p.ai_mark && <Text size="xs" c="orange">{p.ai_mark === "named" ? "Made by an AI" : "Probably made by an AI"}</Text>}
               {p.origin === "upload" && <Text size="xs" c="dimmed" truncate title={p.file_name ?? ""}>{p.file_name} · {p.added_by}</Text>}
               {p.error && <Text size="xs" c="red">{p.error}</Text>}

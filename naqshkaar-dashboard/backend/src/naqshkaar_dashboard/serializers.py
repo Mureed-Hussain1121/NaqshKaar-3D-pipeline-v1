@@ -31,6 +31,7 @@ def job(
         "id": str(j.id),
         "product_id": j.product_id,
         "product_title": product_title,
+        "piece": j.piece,  # of a set; None: the product itself
         "engine": j.engine_code,
         "status": j.status,
         "progress": j.progress,
@@ -109,6 +110,7 @@ def asset(a: Asset) -> dict[str, Any]:
     return {
         "id": str(a.id),
         "product_id": a.product_id,
+        "piece": a.piece,
         "job_id": str(a.job_id) if a.job_id else None,
         "engine": a.engine_code,
         "status": a.status,
@@ -170,6 +172,7 @@ def picture(p: ProductPicture, asked: list) -> dict[str, Any]:
     return {
         "id": p.id,
         "product_id": p.product_id,
+        "piece": p.piece,
         "source_url": p.source_url,
         "listed": p.listed,
         "width_px": p.width_px,

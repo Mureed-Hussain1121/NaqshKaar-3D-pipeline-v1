@@ -95,7 +95,7 @@ export default function ModelReview({ asset, productId }: { asset: Asset; produc
 
       <Group gap="xs">
         {asset.status === "in_review" && (
-          <Button color="teal" leftSection={<IconCheck size={16} aria-hidden />} component={Link} to={`/review/${productId}`}>Review it</Button>
+          <Button color="teal" leftSection={<IconCheck size={16} aria-hidden />} component={Link} to={`/review/${productId}${asset.piece ? `?piece=${encodeURIComponent(asset.piece)}` : ""}`}>Review it</Button>
         )}
         {["in_review", "needs_correction", "approved", "stale"].includes(asset.status) && (
           <Button variant="light" color="red" leftSection={<IconX size={16} aria-hidden />} onClick={() => { setNote(""); setRejecting(true); }}>

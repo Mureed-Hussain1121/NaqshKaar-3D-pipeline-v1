@@ -3,7 +3,7 @@
 import type {
   AppView, Asset, BinItem, Category, Corner, DashboardSettings, Edits, Engine, Filters, FlowOverview, HealthItem, HistoryItem,
   HomeData, Job, Key, LiveAction, Made, Page, Picture, ProductDetail, ProductSummary, PublishOverview, PublishResult, Quality,
-  ReviewList, SetAnswer, Stats, StorageUse, Task, Worker,
+  ReviewList, SetAnswer, SplitView, Stats, StorageUse, Task, TheSet, Worker,
 } from "./types";
 
 export class ApiError extends Error {
@@ -141,7 +141,15 @@ export const api = {
   pictures: (productId: number) => request<Picture[]>("GET", `/api/products/${productId}/pictures`),
   fetchPictures: (productId: number) => request<Task>("POST", `/api/products/${productId}/pictures/fetch`),
   uploadPicture: (productId: number, file: File) => request<Picture>("POST", `/api/products/${productId}/pictures`, fileForm(file)),
-  uploadModel: (productId: number, file: File) => request<Asset>("POST", `/api/products/${productId}/model`, fileForm(file)),
+  uploadModel: (productId: number, file: File, piece?: string) => request<Asset>("POST", `/api/products/${productId}/model${query({ piece })}`, fileForm(file)),
+
+  set: (productId: number) => request<TheSet>("GET", `/api/products/${productId}/set`),
+  /** `cutOut`: the same photo once more, for this piece alone. */
+  pictureOfPiece: (id: number, piece: string | null, cutOut = false) => request<Picture>("POST", `/api/pictures/${id}/piece`, { piece, cut_out: cutOut }),
+  pieceModel: (productId: number, piece: string, assetId: string) => request<Asset>("POST", `/api/products/${productId}/set/model`, { piece, asset_id: assetId }),
+  splitView: (assetId: string, turn: number | null) => request<SplitView>("GET", `/api/assets/${assetId}/split${turn === null ? "" : `?turn=${turn}`}`),
+  split: (assetId: string, cuts: Pick<SplitView, "x" | "z" | "names" | "turn">) => request<{ items: Asset[] }>("POST", `/api/assets/${assetId}/split`, cuts),
+
   orderPictures: (productId: number, ids: number[]) =>
     request<Picture[]>("POST", `/api/products/${productId}/pictures/order`, { picture_ids: ids }),
   markPicture: (id: number, mark: Picture["mark"]) => request<Picture[]>("POST", `/api/pictures/${id}/mark`, { mark }),
@@ -185,7 +193,7 @@ export const api = {
 
   flow: (all: boolean) => request<FlowOverview>("GET", `/api/flow${query({ all })}`),
   reviewList: (all: boolean) => request<ReviewList>("GET", `/api/review${query({ all })}`),
-  reviewOne: (productId: number) => request<ReviewList>("GET", `/api/review/${productId}`),
+  reviewOne: (productId: number, piece?: string | null) => request<ReviewList>("GET", `/api/review/${productId}${query({ piece })}`),
   choosePicture: (id: number) => request<Picture>("POST", `/api/pictures/${id}/choose`),
   acceptPicture: (id: number, setAnswer?: SetAnswer) =>
     request<Picture>("POST", `/api/pictures/${id}/accept`, setAnswer ? { set_answer: setAnswer } : undefined),
@@ -196,7 +204,7 @@ export const api = {
     return request<Picture>("PUT", `/api/pictures/${id}/mask${query({ base })}`, form);
   },
   saveCorners: (id: number, corners: Corner[]) => request<Picture>("PUT", `/api/pictures/${id}/corners`, { corners }),
-  regenerate: (productId: number, body: { engine?: string; picture_id?: number } = {}) =>
+  regenerate: (productId: number, body: { engine?: string; picture_id?: number; piece?: string } = {}) =>
     request<Made>("POST", `/api/products/${productId}/regenerate`, body),
 
   publishOverview: () => request<PublishOverview>("GET", "/api/publish"),

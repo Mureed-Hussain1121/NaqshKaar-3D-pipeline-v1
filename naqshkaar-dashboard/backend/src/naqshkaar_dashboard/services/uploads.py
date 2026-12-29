@@ -61,8 +61,9 @@ def clean_picture(data: bytes) -> tuple[bytes, tuple[int, int]]:
     return out.getvalue(), plain.size
 
 
-def add_picture(db: Session, storage: Storage, product_id: int, data: bytes, name: str | None, by: str) -> ProductPicture:
-    product = get_product(db, product_id)
+def add_picture(db: Session, storage: Storage, product_id: int, data: bytes, name: str | None, by: str,
+                piece: str | None = None) -> ProductPicture:  # fmt: skip
+    product = get_product(db, product_id, piece)
     if product is None:
         raise JobError(f"No product with id {product_id}", 404)
     count = db.scalar(select(func.count()).select_from(ProductPicture).where(ProductPicture.product_id == product_id))
@@ -83,7 +84,7 @@ def add_picture(db: Session, storage: Storage, product_id: int, data: bytes, nam
     if made_by_ai:
         scores["file_says_ai"] = 1.0
     picture = ProductPicture(
-        product_id=product_id, source_url=f"upload:{token}", position=(last if last is not None else -1) + 1, listed=True,
+        product_id=product_id, piece=piece, source_url=f"upload:{token}", position=(last if last is not None else -1) + 1, listed=True,
         stored_path=path, sha256=digest, width_px=size[0], height_px=size[1], scores=scores, score=scores["total"],
         cutout_meta={}, chosen=False, confirmed={}, origin="upload", file_name=file_name(name), added_by=by,
         ai_mark="named" if made_by_ai else None,
@@ -92,7 +93,7 @@ def add_picture(db: Session, storage: Storage, product_id: int, data: bytes, nam
     db.flush()
     if img.mode == "RGBA":  # transparent already: it is its own cut-out
         pictures.cut_out(db, storage, _NoRemover(), [picture])
-    if pictures.chosen(db, product_id) is None:
+    if pictures.chosen(db, product_id, piece) is None:
         pictures.set_chosen(db, picture, by)
     history.note(db, by, "picture_added", product_id=product_id, ref=picture.id, title=product["title"],
                  after={"file": picture.file_name, "size": list(size)})  # fmt: skip
@@ -107,10 +108,10 @@ class _NoRemover:
 
 
 def add_model(db: Session, storage: Storage, product_id: int, data: bytes, name: str | None, by: str,
-              more: dict[str, Any] | None = None) -> Asset:  # fmt: skip
+              more: dict[str, Any] | None = None, piece: str | None = None) -> Asset:  # fmt: skip
     """A GLB a person brings. It waits for the same checks as a generated one: fitted to the listed size, its file for the
     app made, then Review."""
-    product = get_product(db, product_id)
+    product = get_product(db, product_id, piece)
     if product is None:
         raise JobError(f"No product with id {product_id}", 404)
     limit = get_settings().max_mesh_upload_mb
@@ -129,7 +130,7 @@ def add_model(db: Session, storage: Storage, product_id: int, data: bytes, name:
     path = f"assets/{asset_id}.glb"
     storage.write(path, data)
     asset = Asset(
-        id=asset_id, product_id=product_id, engine_code="upload", status="received", glb_path=path, size_bytes=len(data),
+        id=asset_id, product_id=product_id, piece=piece, engine_code="upload", status="received", glb_path=path, size_bytes=len(data),
         sha256=hashlib.sha256(data).hexdigest(), candidate=0, target_width_cm=product["width_cm"],
         target_depth_cm=product["depth_cm"], target_height_cm=product["height_cm"],
         runtime_meta={"file_name": file_name(name)}, worker_scores={}, metrics={}, uploaded_by=by, **(more or {}),

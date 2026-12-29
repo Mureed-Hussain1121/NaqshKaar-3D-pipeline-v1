@@ -3,23 +3,33 @@
 
 from __future__ import annotations
 
-from typing import Any
+import uuid
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    UploadFile,
+    status,
+)
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from naqshkaar_dashboard import serializers
+from naqshkaar_dashboard import machine, serializers
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import get_db
 from naqshkaar_dashboard.deps import require_admin, storage_dep
-from naqshkaar_dashboard.models import MAX_CANDIDATES, ApiKey, ProductPicture
+from naqshkaar_dashboard.models import MAX_CANDIDATES, ApiKey, Asset, ProductPicture
 from naqshkaar_dashboard.services import (
     bulk,
     edits,
     history,
     jobs,
     pictures,
+    pieces,
     questions,
     tasks,
     uploads,
@@ -57,6 +67,28 @@ class Many(BaseModel):
     quality: str | None = None
     candidates: int | None = Field(default=None, ge=1, le=MAX_CANDIDATES)
     sure: bool = False  # for deleting from the app
+
+
+class PieceOf(BaseModel):
+    piece: str | None = Field(default=None, max_length=100)  # its key; None: the main piece, or the whole set
+    cut_out: bool = False
+
+
+class PieceModel(BaseModel):
+    piece: str = Field(max_length=100)
+    asset_id: uuid.UUID
+
+
+Share = Annotated[float, Field(gt=0, lt=1)]
+
+
+class Cuts(BaseModel):
+    """Upright cuts as shares of the model: across its width from the left, across its depth from the back."""
+
+    x: list[Share] = Field(default=[], max_length=6)
+    z: list[Share] = Field(default=[], max_length=6)
+    names: list[list[str | None]] = Field(min_length=1, max_length=7)
+    turn: Literal[0, 90, 180, 270] = 0  # of the view the cuts were made in
 
 
 def refuse(exc: JobError) -> HTTPException:
@@ -114,6 +146,75 @@ def accept_reason(product_id: int, body: Accepted, db: Session = Depends(get_db)
     return edits.shown(db, product_id)
 
 
+# ------------------------------------------------------------------------------ the pieces of a set
+
+
+@router.get("/products/{product_id}/set")
+def the_set(product_id: int, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)):
+    """Every piece with its models and the ways to one, and where the app will put them."""
+    try:
+        return pieces.shown(db, storage, product_id)
+    except JobError as exc:
+        raise refuse(exc) from exc
+
+
+@router.post("/pictures/{picture_id}/piece")
+def picture_piece(picture_id: int, body: PieceOf, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep),
+                  key: ApiKey = Depends(require_admin)):  # fmt: skip
+    """`cut_out`: the same photo once more, for this piece alone. Otherwise: the picture shows only this piece."""
+    picture = db.get(ProductPicture, picture_id)
+    if picture is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such picture")
+    try:
+        if body.cut_out:
+            picture = pieces.from_the_sets_photo(db, storage, picture, body.piece or "", key.name)
+        else:
+            pieces.give_picture(db, picture, body.piece, key.name)
+    except JobError as exc:
+        raise refuse(exc) from exc
+    db.commit()
+    return serializers.picture(picture, questions.of(db, [picture])[picture.id])
+
+
+@router.post("/products/{product_id}/set/model", status_code=status.HTTP_201_CREATED)
+def piece_model(product_id: int, body: PieceModel, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep),
+                key: ApiKey = Depends(require_admin)):  # fmt: skip
+    try:
+        asset = pieces.use_model(db, storage, product_id, body.piece, body.asset_id, key.name)
+    except JobError as exc:
+        raise refuse(exc) from exc
+    db.commit()
+    return serializers.asset(asset)
+
+
+@router.get("/assets/{asset_id}/split")
+def split_view(asset_id: uuid.UUID, turn: int | None = Query(default=None, ge=0, le=270, multiple_of=90), db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)):
+    asset = db.get(Asset, asset_id)
+    if asset is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such model")
+    try:
+        with machine.HEAVY:
+            return pieces.split_view(db, storage, asset, turn)
+    except JobError as exc:
+        raise refuse(exc) from exc
+
+
+@router.post("/assets/{asset_id}/split", status_code=status.HTTP_201_CREATED)
+def split_model(asset_id: uuid.UUID, body: Cuts, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep),
+                key: ApiKey = Depends(require_admin)):  # fmt: skip
+    asset = db.get(Asset, asset_id)
+    if asset is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such model")
+    try:
+        with machine.HEAVY:
+            made = pieces.cut(db, storage, asset, body.x, body.z, body.names, key.name, turn=body.turn)
+    except JobError as exc:
+        db.rollback()
+        raise refuse(exc) from exc
+    db.commit()
+    return {"items": [serializers.asset(a) for a in made]}
+
+
 @router.get("/products/{product_id}/history")
 def product_history(product_id: int, db: Session = Depends(get_db)):
     return {"items": history.read(db, product_id=product_id, limit=200)}
@@ -130,13 +231,13 @@ def _pictures(db: Session, product_id: int) -> list[dict[str, Any]]:
 
 @router.post("/products/{product_id}/pictures", status_code=status.HTTP_201_CREATED)
 def upload_picture(
-    product_id: int, file: UploadFile = File(...), db: Session = Depends(get_db),
+    product_id: int, file: UploadFile = File(...), piece: str | None = Query(default=None, max_length=100), db: Session = Depends(get_db),
     storage: Storage = Depends(storage_dep), key: ApiKey = Depends(require_admin),
 ):  # fmt: skip
     """One picture. The page sends several one after another, so each says for itself what is wrong with it."""
     data = read_upload(file, get_settings().max_input_image_mb)
     try:
-        picture = uploads.add_picture(db, storage, product_id, data, file.filename, key.name)
+        picture = uploads.add_picture(db, storage, product_id, data, file.filename, key.name, piece=piece)
     except JobError as exc:
         raise refuse(exc) from exc
     db.commit()
@@ -190,12 +291,12 @@ def cut_out(picture_id: int, db: Session = Depends(get_db), key: ApiKey = Depend
 
 @router.post("/products/{product_id}/model", status_code=status.HTTP_201_CREATED)
 def upload_model(
-    product_id: int, file: UploadFile = File(...), db: Session = Depends(get_db),
+    product_id: int, file: UploadFile = File(...), piece: str | None = Query(default=None, max_length=100), db: Session = Depends(get_db),
     storage: Storage = Depends(storage_dep), key: ApiKey = Depends(require_admin),
 ):  # fmt: skip
     data = read_upload(file, get_settings().max_mesh_upload_mb)
     try:
-        asset = uploads.add_model(db, storage, product_id, data, file.filename, key.name)
+        asset = uploads.add_model(db, storage, product_id, data, file.filename, key.name, piece=piece)
     except JobError as exc:
         raise refuse(exc) from exc
     db.commit()

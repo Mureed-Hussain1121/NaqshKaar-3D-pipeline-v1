@@ -56,7 +56,8 @@ def ask(db: Session, storage: Storage, *, product_id: int, picture_ids: list[int
         candidates: int | None = None, params: dict[str, Any] | None = None, priority: int = 0,
         by: str | None = None, note: str = "Asked for by a person") -> Made:  # fmt: skip
     """The first picture is the main one. Everything that can be refused is refused here, before any work starts."""
-    product = jobs.product_for_a_model(db, product_id)
+    first = db.get(ProductPicture, picture_ids[0]) if picture_ids else None
+    product = jobs.product_for_a_model(db, product_id, first.piece if first is not None and first.product_id == product_id else None)
     is_flat = jobs.category_slug(db, product["category_id"]) in flat.FLAT
     if not picture_ids:
         raise JobError("Choose at least one picture")
@@ -70,6 +71,10 @@ def ask(db: Session, storage: Storage, *, product_id: int, picture_ids: list[int
     for picture_id, picture in zip(picture_ids, chosen, strict=True):
         if picture is None or picture.product_id != product_id:
             raise JobError(f"Picture {picture_id} does not belong to product {product_id}")
+        if picture.piece != chosen[0].piece:
+            raise JobError("The pictures show different pieces of the set: make one model per piece")
+        if picture.origin == "set" and not picture.cutout_path:
+            raise JobError("Say first where this piece is in the photo of the set: “Click the object”, or draw a box around it", 409)
     wish = {"product_id": product_id, "picture_ids": picture_ids, "engine": engine_code, "candidates": candidates,
             "params": params or {}, "priority": priority, "note": note}  # fmt: skip
     for picture in chosen:
@@ -101,7 +106,7 @@ NO_REMOVER = _NoRemover()
 
 def _finish(db: Session, storage: Storage, wish: dict[str, Any]) -> Made:
     chosen = [db.get(ProductPicture, i) for i in wish["picture_ids"]]
-    product = jobs.product_for_a_model(db, wish["product_id"])
+    product = jobs.product_for_a_model(db, wish["product_id"], chosen[0].piece)
     if jobs.category_slug(db, product["category_id"]) in flat.FLAT:
         try:
             return Made(asset=flow.build_flat(db, storage, chosen[0]))

@@ -19,7 +19,9 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 import httpx
+import numpy as np
 from PIL import Image
+from scipy import ndimage
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -27,7 +29,7 @@ from naqshkaar_dashboard import cutout, images, scraper
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import ProductPicture
 from naqshkaar_dashboard.services import history, questions
-from naqshkaar_dashboard.services.jobs import JobError, category_slug, get_product
+from naqshkaar_dashboard.services.jobs import JobError, category_slug, get_product, product_of
 from naqshkaar_dashboard.services.questions import Question
 from naqshkaar_dashboard.storage import Storage
 
@@ -37,6 +39,7 @@ NOTE_TEXT = {
     "holes_filled": "Parts that looked like background were filled in (glass, a mirror or a pale panel?).",
     "touches_the_edge": "The product runs out of the picture: it may not be whole.",
     "very_small": "The product is very small in the picture.",
+    "hidden_part": "Part of it is hidden in the photo: that side of the model is guessed.",
 }
 
 
@@ -134,10 +137,11 @@ def to_fetch(rows: list[ProductPicture]) -> list[ProductPicture]:
     return (large or real or listed)[: get_settings().pictures_per_product]
 
 
-def chosen(db: Session, product_id: int) -> ProductPicture | None:
+def chosen(db: Session, product_id: int, piece: str | None = None) -> ProductPicture | None:
     return db.scalar(
-        select(ProductPicture).where(ProductPicture.product_id == product_id, ProductPicture.chosen)
-    )
+        select(ProductPicture).where(ProductPicture.product_id == product_id, ProductPicture.chosen,
+                                     ProductPicture.piece.is_not_distinct_from(piece))
+    )  # fmt: skip
 
 
 def sync(db: Session, product_id: int) -> list[ProductPicture]:
@@ -233,7 +237,7 @@ def original(storage: Storage, picture: ProductPicture) -> Image.Image:
 
 def _store_cutout(db: Session, storage: Storage, picture: ProductPicture, img: Image.Image, mask: Image.Image,
                   meta: dict) -> None:  # fmt: skip
-    product = get_product(db, picture.product_id)
+    product = product_of(db, picture)
     rgba = cutout.compose(img, mask)
     mask_png = cutout.png(mask)
     # content-addressed: an earlier version a job used stays exactly as it was
@@ -282,7 +286,7 @@ def _raw_mask(stored_path: str, remover: cutout.Remover) -> str:
 
 def _finish(db: Session, storage: Storage, picture: ProductPicture, img: Image.Image, mask: Image.Image,
             made_by: str, licence: str | None) -> None:  # fmt: skip
-    product = get_product(db, picture.product_id)
+    product = product_of(db, picture)
     if mask.size != img.size:  # a picture turned upright by its EXIF data
         mask = mask.resize(img.size)
     mask, notes = cutout.clean_mask(mask, category_slug(db, product["category_id"]), is_set=_keeps_all(product, picture))
@@ -295,7 +299,7 @@ def _finish(db: Session, storage: Storage, picture: ProductPicture, img: Image.I
 def preselect(db: Session, product_id: int) -> ProductPicture | None:
     """Choose the best picture, unless a person has chosen one that still exists. A picture an AI made is chosen only
     when the product has no other, and then it waits for a person."""
-    rows = list(db.scalars(select(ProductPicture).where(ProductPicture.product_id == product_id)))
+    rows = list(db.scalars(select(ProductPicture).where(ProductPicture.product_id == product_id, ProductPicture.piece.is_(None))))
     asked = questions.of(db, rows)
     rows = in_order(rows, asked)
     now = next((p for p in rows if p.chosen), None)
@@ -318,10 +322,11 @@ def _bad_cutout(picture: ProductPicture) -> bool:
 
 def set_chosen(db: Session, picture: ProductPicture, by: str | None) -> None:
     for other in db.scalars(
-        select(ProductPicture).where(ProductPicture.product_id == picture.product_id, ProductPicture.chosen)
-    ):
+        select(ProductPicture).where(ProductPicture.product_id == picture.product_id, ProductPicture.chosen,
+                                     ProductPicture.piece.is_not_distinct_from(picture.piece))
+    ):  # fmt: skip
         other.chosen = False
-    db.flush()  # one chosen picture per product is a unique index: clear the old one first
+    db.flush()  # one chosen picture per product (and per piece) is a unique index: clear the old one first
     picture.chosen, picture.chosen_by = True, by
     db.flush()
 
@@ -358,7 +363,7 @@ def mark(db: Session, picture: ProductPicture, what: str | None, by: str) -> Non
         if picture.chosen:
             picture.chosen, picture.chosen_by = False, None
             db.flush()
-            if what is not None:
+            if what is not None and picture.piece is None:
                 preselect(db, picture.product_id)
     history.note(db, by, "picture_marked", product_id=picture.product_id, ref=picture.id, before=before, after=what)
 
@@ -410,11 +415,39 @@ def save_mask(db: Session, storage: Storage, picture: ProductPicture, data: byte
     if mask.size != img.size:
         mask = mask.resize(img.size, Image.Resampling.BILINEAR)
     meta = {k: v for k, v in (picture.cutout_meta or {}).items() if k in ("made_by", "licence", "corners")}
+    notes = []
+    if picture.piece is not None and _partly_hidden(db, storage, picture, mask):
+        notes.append({"code": "hidden_part", "look": False})  # said on its model; no reason to wait
     try:
-        _store_cutout(db, storage, picture, img.convert("RGB"), mask, {**meta, "edited_by": by, "notes": []})
+        _store_cutout(db, storage, picture, img.convert("RGB"), mask, {**meta, "edited_by": by, "notes": notes})
     except cutout.PictureError as exc:
         raise JobError(str(exc)) from exc
     picture.accepted_by = by
+
+
+HIDDEN_EDGE = 0.12  # so much of a piece's outline runs along another piece: something stands in front of it, or touches it
+
+
+def _partly_hidden(db: Session, storage: Storage, picture: ProductPicture, mask: Image.Image) -> bool:
+    """Does the outline of a piece run along the rest of the set? Looked up in the set's own cut-out of the same photo."""
+    whole = db.scalars(select(ProductPicture).where(
+        ProductPicture.product_id == picture.product_id, ProductPicture.sha256 == picture.sha256,
+        ProductPicture.id != picture.id, ProductPicture.mask_path.is_not(None))).all()  # fmt: skip
+    small = (512, max(1, round(512 * mask.height / mask.width)))
+    mine = np.asarray(mask.convert("L").resize(small, Image.Resampling.BILINEAR)) > 127
+    edge = ndimage.binary_dilation(mine, iterations=1) & ~mine
+    if not edge.any():
+        return False
+    for other in whole:
+        if not storage.exists(other.mask_path):
+            continue
+        with Image.open(storage.path(other.mask_path)) as opened:
+            rest = np.asarray(opened.convert("L").resize(small, Image.Resampling.BILINEAR)) > 127
+        rest &= ~ndimage.binary_dilation(mine, iterations=2)
+        near = ndimage.binary_dilation(rest, iterations=4) & edge
+        if near.sum() > HIDDEN_EDGE * edge.sum():
+            return True
+    return False
 
 
 def problems(picture: ProductPicture | None, asked: Sequence[Question] = ()) -> list[str]:

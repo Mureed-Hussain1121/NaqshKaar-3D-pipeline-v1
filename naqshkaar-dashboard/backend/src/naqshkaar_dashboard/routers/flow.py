@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, Up
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from naqshkaar_dashboard import cutout, flat, segment, serializers
@@ -25,6 +26,7 @@ from naqshkaar_dashboard.services import (
     jobs,
     make,
     pictures,
+    pieces,
     questions,
 )
 from naqshkaar_dashboard.storage import Storage
@@ -49,6 +51,7 @@ class Pointed(BaseModel):
 class Regenerate(BaseModel):
     engine: str | None = None
     picture_id: int | None = None
+    piece: str | None = Field(default=None, max_length=100)  # of a set: from the picture chosen for that piece
     candidates: int | None = Field(default=None, ge=1, le=MAX_CANDIDATES)
     params: dict[str, Any] = {}
     priority: int = Field(default=10, ge=-100, le=100)  # before the rest: someone is waiting for it
@@ -241,7 +244,7 @@ def regenerate(
     wanted = body or Regenerate()
     if jobs.get_product(db, product_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such product")
-    picture = _picture(db, wanted.picture_id) if wanted.picture_id else pictures.chosen(db, product_id)
+    picture = _picture(db, wanted.picture_id) if wanted.picture_id else pictures.chosen(db, product_id, wanted.piece)
     if picture is None or picture.product_id != product_id:
         raise HTTPException(409, "Choose a picture of this product first")
     try:
@@ -267,12 +270,17 @@ def to_review(all_products: bool = Query(default=False, alias="all"), db: Sessio
         if step.who != "person" or step.stage in ("scraped", "reviewed"):
             continue
         items.append({**_review_item(db, f), "step": {"stage": step.stage, "action": step.action, "blocker": step.blocker}})
+    items += [_piece_item(db, product_id, piece) for product_id, piece in pieces.to_review(db, ids)]
     items.sort(key=lambda i: i["step"]["stage"] != "generated")  # finished models first, then pictures
     return {"items": items, "reject_reasons": assets.REJECT_REASONS}
 
 
 @router.get("/review/{product_id}")
-def review_one(product_id: int, db: Session = Depends(get_db)):
+def review_one(product_id: int, piece: str | None = Query(default=None, max_length=100), db: Session = Depends(get_db)):
+    if piece is not None:
+        if jobs.get_product(db, product_id, piece) is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "This set has no such piece")
+        return {"items": [_piece_item(db, product_id, piece)], "reject_reasons": assets.REJECT_REASONS}
     found = flow.load(db, [product_id])
     if not found:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such product")
@@ -281,6 +289,26 @@ def review_one(product_id: int, db: Session = Depends(get_db)):
         "items": [{**_review_item(db, found[0]), "step": {"stage": step.stage, "action": step.action, "blocker": step.blocker}}],
         "reject_reasons": assets.REJECT_REASONS,
     }
+
+
+def _piece_item(db: Session, product_id: int, piece: str) -> dict[str, Any]:
+    """One piece of a set, reviewed like a product: its own size, pictures and notes."""
+    whole, part = catalogue.get_product(db, product_id), jobs.get_product(db, product_id, piece) or {}
+    photos = db.scalars(select(ProductPicture).where(ProductPicture.product_id == product_id, ProductPicture.piece == piece)).all()
+    asked = questions.of(db, photos)
+    found = db.scalars(select(Asset).where(Asset.product_id == product_id, Asset.piece == piece).order_by(Asset.created_at.desc())).all()
+    latest = [a for a in found if a.status == "in_review"] or found[:1]
+    size = {k: float(part[f"{k}_cm"]) if part.get(f"{k}_cm") is not None else None for k in ("width", "depth", "height")}
+    category = jobs.category_slug(db, part.get("category_id"))
+    kept = {k: whole[k] for k in ("id", "store", "price", "currency", "color", "material", "product_url")}
+    return {
+        "product": {**kept, "title": part.get("title") or whole["title"], "category": {"slug": category, "name": category}, "review_reasons": [],
+                    "dimensions": {**whole["dimensions"], "width_cm": size["width"], "depth_cm": size["depth"], "height_cm": size["height"]}},
+        "piece": piece, "is_flat": category in flat.FLAT, "is_set": False,
+        "pictures": [serializers.picture(p, asked[p.id]) for p in pictures.in_order(photos, asked)],
+        "candidates": [serializers.asset(a) for a in sorted(latest, key=flow.candidate_order)],
+        "step": {"stage": "generated", "action": "Review it", "blocker": None},
+    }  # fmt: skip
 
 
 def _review_item(db: Session, f: flow.Facts) -> dict[str, Any]:
@@ -294,6 +322,7 @@ def _review_item(db: Session, f: flow.Facts) -> dict[str, Any]:
     return {
         "product": {k: product[k] for k in ("id", "title", "store", "category", "price", "currency", "dimensions",
                                             "color", "material", "product_url", "review_reasons")},
+        "piece": None,
         "is_flat": f.category in flat.FLAT,
         "is_set": f.category in cutout.SETS or questions.count_pieces(f.product) > 1,
         "pictures": [serializers.picture(p, f.questions[p.id]) for p in f.pictures],

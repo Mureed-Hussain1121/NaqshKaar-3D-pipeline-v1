@@ -38,8 +38,8 @@ from naqshkaar_dashboard import (
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import session_scope
 from naqshkaar_dashboard.models import Asset, GenerationJob, ProductPicture
-from naqshkaar_dashboard.services import questions
-from naqshkaar_dashboard.services.jobs import JobError, category_slug, get_product, now_utc, settle
+from naqshkaar_dashboard.services import pictures, questions
+from naqshkaar_dashboard.services.jobs import JobError, category_slug, now_utc, product_of, settle
 from naqshkaar_dashboard.storage import Storage
 
 CHECK_LABELS = {
@@ -71,6 +71,7 @@ CHECK_LABELS = {
     "picture_scene": "Its picture shows a room",
     "picture_set": "Its picture shows a set",
     "picture_shared": "Another product has the same picture",
+    "picture_hidden": "All of it is in the picture",
 }
 REQUIRED = {
     "file_readable", "geometry_finite", "geometry_non_degenerate", "embedded_resources",
@@ -135,16 +136,20 @@ def light_is_current(asset: Asset) -> bool:
     return bool(asset.web_path) and asset.web_version == webmodel.version()
 
 
+def own_proportions(asset: Asset) -> np.ndarray:
+    """Takes the stretch of the fitted file back."""
+    correction = (asset.metrics or {}).get("correction") or dict.fromkeys(("width", "height", "depth"), 1.0)
+    return np.diag([1 / correction["width"], 1 / correction["height"], 1 / correction["depth"], 1.0])
+
+
 def _own_shape(asset: Asset, fitted: bytes) -> bytes:
     """What the app's file is made from: the fitted model, or, when that was stretched more than x1.15, the model with
     its own proportions. The app compares a file's box with the listed size and shows a box for such a product: a file
     that was stretched to the listed size would hide the difference from it."""
-    correction = asset.metrics.get("correction")
-    if not asset.distortion or round(asset.distortion, 6) <= get_settings().distortion_fail or not correction:
+    if not asset.distortion or round(asset.distortion, 6) <= get_settings().distortion_fail or not asset.metrics.get("correction"):
         return fitted
     gltf, binary = mesh.read_glb(fitted)
-    back = np.diag([1 / correction["width"], 1 / correction["height"], 1 / correction["depth"], 1.0])
-    return mesh.write_glb(mesh.wrap_scene(gltf, back, "own_shape"), binary)
+    return mesh.write_glb(mesh.wrap_scene(gltf, own_proportions(asset), "own_shape"), binary)
 
 
 def _light_file(checks: Checks, storage: Storage, asset: Asset, fitted: bytes, scene: Any, *,
@@ -308,6 +313,8 @@ def _picture_notes(checks: Checks, db: Session, asset: Asset) -> None:
     picture = db.get(ProductPicture, asset.picture_id) if asset.picture_id else None
     if picture is None:
         return
+    if any(n.get("code") == "hidden_part" for n in (picture.cutout_meta or {}).get("notes", [])):
+        checks.add("picture_hidden", "warn", pictures.NOTE_TEXT["hidden_part"])
     for question in questions.open_ones(questions.of(db, [picture])[picture.id]):
         checks.add(f"picture_{question.code}", "warn", question.text)
 
@@ -389,7 +396,7 @@ def _score(asset: Asset) -> float:
 def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
     """Check one model, write the fitted file and the light file for the app. Uses the product's CURRENT size."""
     settings = get_settings()
-    product = get_product(db, asset.product_id)
+    product = product_of(db, asset)
     checks = Checks()
     asset.check_error = None
     asset.metrics = {}
@@ -409,7 +416,8 @@ def check_asset(db: Session, storage: Storage, asset: Asset) -> None:
                 settle(db, job)
 
     if product is None:
-        checks.add("dimensions_available", "fail", "The product no longer exists.")
+        checks.add("dimensions_available", "fail", f"The set has no piece “{asset.piece}” any more." if asset.piece
+                   else "The product no longer exists.")  # fmt: skip
         return finish("needs_correction", "product missing")
     asset.target_width_cm = product["width_cm"]
     asset.target_depth_cm = product["depth_cm"]
@@ -609,7 +617,7 @@ def release_stuck_checks(db: Session) -> int:
 
 
 def _dims_changed(db: Session, asset: Asset) -> bool:
-    product = get_product(db, asset.product_id)
+    product = product_of(db, asset)
     if product is None:
         return True
     now = (product["width_cm"], product["depth_cm"], product["height_cm"])
@@ -623,7 +631,7 @@ def _dims_changed(db: Session, asset: Asset) -> bool:
 def _set_model_status(db: Session, product_id: int) -> None:
     """Keep the scraper's model_status (reserved for the 3D side, its SKILL.md section 12) in step."""
     has_approved = db.scalar(
-        select(Asset.id).where(Asset.product_id == product_id, Asset.status == "approved").limit(1)
+        select(Asset.id).where(Asset.product_id == product_id, Asset.piece.is_(None), Asset.status == "approved").limit(1)
     )
     values: dict[str, Any] = {"model_status": "verified" if has_approved else "needs_model"}
     if has_approved:
@@ -726,13 +734,19 @@ def mark_stale(db: Session) -> int:
     result = db.execute(
         text(
             "UPDATE studio.assets a SET status = 'stale', updated_at = now() FROM studio.products p "
-            "WHERE p.id = a.product_id AND a.status IN ('in_review', 'approved', 'needs_correction') AND ("
+            "WHERE p.id = a.product_id AND a.piece IS NULL AND a.status IN ('in_review', 'approved', 'needs_correction') AND ("
             "a.target_width_cm IS DISTINCT FROM p.width_cm OR a.target_depth_cm IS DISTINCT FROM p.depth_cm "
             "OR a.target_height_cm IS DISTINCT FROM p.height_cm) RETURNING a.product_id"
         )
     )
     changed = set(result.scalars())
     db.expire_all()
+    of_pieces = select(Asset).where(Asset.piece.is_not(None), Asset.status.in_(("in_review", "approved", "needs_correction")))
+    for asset in db.scalars(of_pieces).all():
+        if _dims_changed(db, asset):
+            asset.status = "stale"
+            changed.add(asset.product_id)
+    db.flush()
     for product_id in changed:
         _set_model_status(db, product_id)
     return len(changed)

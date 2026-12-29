@@ -11,6 +11,7 @@ import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
 
 import { lightScene, makeGroundShadow, tameMaterials } from "../appLighting";
 import { IconAlertTriangle } from "../icons";
+import type { PlacedPiece } from "../types";
 
 export interface TargetCm { width: number | null; depth: number | null; height: number | null }
 export interface PerAxis { width: number; depth: number; height: number }
@@ -129,6 +130,41 @@ function cameraFrom(view: StageProps["from"]): { position: [number, number, numb
 }
 
 const ignore = () => undefined;
+
+/** A set as the app places it: every piece with its model and its size box, or a labelled box while it has none. */
+export function SetStage({ placed, height }: { placed: PlacedPiece[]; height?: number | string }) {
+  return (
+    <ViewerBoundary key={placed.map((p) => p.file_url).join()}>
+      <div className="viewer lit" style={height ? { height } : undefined} role="img" aria-label={`The set as the app places it: ${placed.map((p) => p.name).join(", ")}. Drag to rotate, scroll to zoom.`}>
+        <Canvas camera={{ position: [1.4, 1.6, 2.6], fov: 45 }} dpr={[1, 2]}>
+          <AppLight />
+          <Suspense fallback={null}>
+            <Bounds fit clip observe margin={0.8}>
+              {placed.map((p, n) => {
+                const [w, d, h] = p.size_m;
+                return ( // plan: +y is the back and turns run against the clock, as three.js turns about its upward axis
+                  <group key={n} position={[p.x, 0, -p.y]} rotation={[0, (p.turn * Math.PI) / 180, 0]}>
+                    {p.file_url ? <Model url={p.file_url} fitTo={null} undo={null} onExtents={ignore} /> : (
+                      <>
+                        <mesh position={[0, h / 2, 0]}><boxGeometry args={[w * 0.995, h * 0.995, d * 0.995]} /><meshStandardMaterial color="#cbbfae" /></mesh>
+                        <Html position={[0, h + 0.08, 0]} center zIndexRange={[10, 0]} style={{ pointerEvents: "none" }}>
+                          <span className="piece-label">{p.name}</span>
+                        </Html>
+                      </>
+                    )}
+                    <mesh position={[0, h / 2, 0]}><boxGeometry args={[w, h, d]} /><meshBasicMaterial transparent opacity={0} depthWrite={false} /><Edges color="#e64980" /></mesh>
+                  </group>
+                );
+              })}
+            </Bounds>
+          </Suspense>
+          <Grid args={[10, 10]} position={[0, -0.002, 0]} cellSize={0.1} sectionSize={1} fadeDistance={12} infiniteGrid cellColor="#c9c2b8" sectionColor="#a39b90" />
+          <OrbitControls makeDefault />
+        </Canvas>
+      </div>
+    </ViewerBoundary>
+  );
+}
 
 /** The picture itself: the model, its light, its shadow and the size box. */
 export function ModelStage({ url, target, fit = false, undo = null, showBox = true, height, onExtents = ignore, label, from = null }: StageProps) {

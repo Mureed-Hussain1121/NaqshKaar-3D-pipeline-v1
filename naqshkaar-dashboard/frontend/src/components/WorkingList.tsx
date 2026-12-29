@@ -48,7 +48,7 @@ export default function WorkingList() {
             <Group justify="space-between" gap="xs" align="flex-start">
               <div style={{ minWidth: 0, flex: "1 1 240px" }}>
                 <Anchor component={Link} to={`/products/${i.product_id}`} size="sm" fw={600}>{i.title}</Anchor>
-                <Text size="xs" c="dimmed">{i.store}{i.category && ` · ${humanizeSlug(i.category)}`} · {STAGE[i.stage]}</Text>
+                <Text size="xs" c="dimmed">{i.store}{i.category && ` · ${humanizeSlug(i.category)}`}{i.pieces > 1 && ` · set, ${i.pieces} pieces`} · {STAGE[i.stage]}</Text>
               </div>
               <div style={{ flex: "2 1 280px" }}>
                 <Group gap={6}><Badge size="sm" variant="light" color={WHO[i.who].color}>{WHO[i.who].label}</Badge>

@@ -18,9 +18,9 @@ HELD_FOR_SIZE = ("dimension", "multiple_dimension", "set_parts_missing")
 def failed_jobs(db: Session) -> int:
     """Products whose latest job failed, and that have no newer model."""
     return db.execute(text(
-        "SELECT count(*) FROM (SELECT DISTINCT ON (product_id) product_id, status, created_at FROM studio.generation_jobs "
-        "WHERE deleted_at IS NULL ORDER BY product_id, created_at DESC) j WHERE status = 'failed' AND NOT EXISTS ("
-        "SELECT 1 FROM studio.assets a WHERE a.product_id = j.product_id AND a.deleted_at IS NULL "
+        "SELECT count(*) FROM (SELECT DISTINCT ON (product_id, piece) product_id, piece, status, created_at FROM studio.generation_jobs "
+        "WHERE deleted_at IS NULL ORDER BY product_id, piece, created_at DESC) j WHERE status = 'failed' AND NOT EXISTS ("
+        "SELECT 1 FROM studio.assets a WHERE a.product_id = j.product_id AND a.piece IS NOT DISTINCT FROM j.piece AND a.deleted_at IS NULL "
         "AND a.status IN ('in_review', 'approved') AND a.created_at > j.created_at)"
     )).scalar_one()  # fmt: skip
 

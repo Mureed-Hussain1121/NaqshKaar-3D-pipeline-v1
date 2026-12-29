@@ -1,0 +1,382 @@
+{
+  "_comment": "Sprint 13b (R-C7): where a set's parts stand when the set is put at x, y turned r. Checked by backend/tests/test_sprint13b_set_packing.py and frontend/src/__tests__/setParts.test.ts.",
+  "cases": [
+    {
+      "name": "dining table and four chairs",
+      "parts": [
+        {
+          "category": "dining_table",
+          "width_m": 1.5,
+          "depth_m": 0.9
+        },
+        {
+          "category": "chair",
+          "width_m": 0.45,
+          "depth_m": 0.5
+        },
+        {
+          "category": "chair",
+          "width_m": 0.45,
+          "depth_m": 0.5
+        },
+        {
+          "category": "chair",
+          "width_m": 0.45,
+          "depth_m": 0.5
+        },
+        {
+          "category": "chair",
+          "width_m": 0.45,
+          "depth_m": 0.5
+        }
+      ],
+      "at": [
+        2.0,
+        3.0,
+        0.0
+      ],
+      "expected": [
+        [
+          2.0,
+          3.0,
+          0.0
+        ],
+        [
+          1.625,
+          2.25,
+          180.0
+        ],
+        [
+          1.625,
+          3.75,
+          0.0
+        ],
+        [
+          2.375,
+          2.25,
+          180.0
+        ],
+        [
+          2.375,
+          3.75,
+          0.0
+        ]
+      ]
+    },
+    {
+      "name": "bed and two side tables, turned",
+      "parts": [
+        {
+          "category": "nightstand",
+          "width_m": 0.45,
+          "depth_m": 0.4
+        },
+        {
+          "category": "bed",
+          "width_m": 1.93,
+          "depth_m": 2.03
+        },
+        {
+          "category": "nightstand",
+          "width_m": 0.45,
+          "depth_m": 0.4
+        }
+      ],
+      "at": [
+        1.5,
+        1.2,
+        90.0
+      ],
+      "expected": [
+        [
+          0.685,
+          -0.04,
+          90.0
+        ],
+        [
+          1.5,
+          1.2,
+          90.0
+        ],
+        [
+          0.685,
+          2.44,
+          90.0
+        ]
+      ]
+    },
+    {
+      "name": "sofa set 3+1+1 at an odd angle",
+      "parts": [
+        {
+          "category": "sofa",
+          "width_m": 2.1,
+          "depth_m": 0.9
+        },
+        {
+          "category": "armchair",
+          "width_m": 0.9,
+          "depth_m": 0.85
+        },
+        {
+          "category": "armchair",
+          "width_m": 0.9,
+          "depth_m": 0.85
+        }
+      ],
+      "at": [
+        4.0,
+        2.5,
+        30.0
+      ],
+      "expected": [
+        [
+          4.0,
+          2.5,
+          30.0
+        ],
+        [
+          3.197612529,
+          0.939775866,
+          120.0
+        ],
+        [
+          5.752387471,
+          2.414775866,
+          300.0
+        ]
+      ]
+    },
+    {
+      "name": "bed listed first, two side tables and a bench at its foot",
+      "parts": [
+        {
+          "category": "bed_king",
+          "width_m": 1.93,
+          "depth_m": 2.1
+        },
+        {
+          "category": "nightstand",
+          "width_m": 0.5,
+          "depth_m": 0.4
+        },
+        {
+          "category": "nightstand",
+          "width_m": 0.5,
+          "depth_m": 0.4
+        },
+        {
+          "category": "storage",
+          "name": "Ottoman Bench",
+          "width_m": 1.2,
+          "depth_m": 0.45
+        }
+      ],
+      "at": [
+        2.5,
+        3.0,
+        180.0
+      ],
+      "expected": [
+        [
+          2.5,
+          3.0,
+          180.0
+        ],
+        [
+          3.765,
+          2.15,
+          180.0
+        ],
+        [
+          1.235,
+          2.15,
+          180.0
+        ],
+        [
+          2.5,
+          4.325,
+          180.0
+        ]
+      ]
+    },
+    {
+      "name": "bed, one side table and a dresser",
+      "parts": [
+        {
+          "category": "bed_double",
+          "width_m": 1.6,
+          "depth_m": 2.0
+        },
+        {
+          "category": "side_table",
+          "width_m": 0.45,
+          "depth_m": 0.45
+        },
+        {
+          "category": "dresser",
+          "width_m": 1.1,
+          "depth_m": 0.5
+        }
+      ],
+      "at": [
+        3.0,
+        2.0,
+        270.0
+      ],
+      "expected": [
+        [
+          3.0,
+          2.325,
+          270.0
+        ],
+        [
+          3.775,
+          3.4,
+          270.0
+        ],
+        [
+          3.75,
+          0.925,
+          270.0
+        ]
+      ]
+    },
+    {
+      "name": "sofa set 3+2+1 around its coffee table, turned",
+      "parts": [
+        {
+          "category": "armchair",
+          "width_m": 0.9,
+          "depth_m": 0.85
+        },
+        {
+          "category": "sofa",
+          "width_m": 2.2,
+          "depth_m": 0.95
+        },
+        {
+          "category": "sofa",
+          "width_m": 1.6,
+          "depth_m": 0.95
+        },
+        {
+          "category": "coffee_table",
+          "width_m": 1.4,
+          "depth_m": 0.7
+        }
+      ],
+      "at": [
+        4.0,
+        3.0,
+        45.0
+      ],
+      "expected": [
+        [
+          3.575735931,
+          1.196877708,
+          135.0
+        ],
+        [
+          4.0,
+          3.0,
+          45.0
+        ],
+        [
+          6.085965005,
+          3.212132034,
+          315.0
+        ],
+        [
+          4.901561146,
+          2.098438854,
+          45.0
+        ]
+      ]
+    },
+    {
+      "name": "two sofas and two side tables",
+      "parts": [
+        {
+          "category": "sofa",
+          "width_m": 2.1,
+          "depth_m": 0.9
+        },
+        {
+          "category": "sofa",
+          "width_m": 1.5,
+          "depth_m": 0.9
+        },
+        {
+          "category": "side_table",
+          "width_m": 0.5,
+          "depth_m": 0.5
+        },
+        {
+          "category": "side_table",
+          "width_m": 0.5,
+          "depth_m": 0.5
+        }
+      ],
+      "at": [
+        3.0,
+        3.0,
+        0.0
+      ],
+      "expected": [
+        [
+          3.0,
+          3.0,
+          0.0
+        ],
+        [
+          1.5,
+          1.75,
+          90.0
+        ],
+        [
+          1.65,
+          3.2,
+          0.0
+        ],
+        [
+          4.35,
+          3.2,
+          0.0
+        ]
+      ]
+    },
+    {
+      "name": "two wardrobes stand side by side",
+      "parts": [
+        {
+          "category": "wardrobe",
+          "width_m": 1.2,
+          "depth_m": 0.6
+        },
+        {
+          "category": "dresser",
+          "width_m": 1.0,
+          "depth_m": 0.5
+        }
+      ],
+      "at": [
+        3.0,
+        3.0,
+        0.0
+      ],
+      "expected": [
+        [
+          2.475,
+          3.0,
+          0.0
+        ],
+        [
+          3.625,
+          3.05,
+          0.0
+        ]
+      ]
+    }
+  ]
+}

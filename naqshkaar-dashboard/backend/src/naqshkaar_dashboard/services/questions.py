@@ -22,7 +22,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from naqshkaar_dashboard import scraper
+from naqshkaar_dashboard import parts, scraper
 from naqshkaar_dashboard.models import ProductPicture
 
 SET_ANSWERS = {
@@ -50,8 +50,7 @@ def same_file(url: str) -> str:
 
 
 def count_pieces(product: Any) -> int:
-    parts = product["components"] or []
-    return sum(int(p.get("quantity") or 1) for p in parts) if isinstance(parts, list) else 0
+    return parts.how_many(product)
 
 
 def _size(product: Any) -> list[str]:
@@ -65,7 +64,7 @@ def _set_question(product: Any, confirmed: dict[str, Any]) -> Question | None:
     done = answer.get("answer") == "main_part" or (
         answer.get("answer") == "whole_set" and answer.get("size") == _size(product)  # the size they looked at
     )
-    main = (product["components"][0] or {}).get("name") or "main piece"
+    main = parts.keyed(product["components"])[parts.main_place(product["components"]) or 0][1].get("name") or "main piece"
     return Question("set", f"It is a set of {count_pieces(product)} pieces, but the size is only that of the {main}.", done)
 
 
@@ -126,7 +125,7 @@ def of(db: Session, rows: Iterable[ProductPicture]) -> dict[int, list[Question]]
             if me is not None and (t := products.get(product_id)) is not None and t["is_active"]
             and _another(me, t, first=shown.get(same_file(picture.source_url), {}).get(product_id) == 0)
         ]  # fmt: skip
-        if twins:
+        if twins and picture.piece is None:  # a piece's own photo is often shown by its set and by the piece sold alone
             names = ", ".join(f"“{t['title']}”" for t in twins[:3]) + (" and others" if len(twins) > 3 else "")
             taken = [products[x]["title"] for x in answers.get(picture.sha256 or "", []) if x != picture.product_id]
             text = f"The same picture is shown for {names}. Which one does it show?"
@@ -137,7 +136,7 @@ def of(db: Session, rows: Iterable[ProductPicture]) -> dict[int, list[Question]]
         if plain is not None and plain < PLAIN_ENOUGH:
             asked.append(Question("scene", "It shows a room, not a plain background: is it a real photo of the whole product?",
                                   "scene" in confirmed))  # fmt: skip
-        several = _set_question(me, confirmed) if me is not None else None
+        several = _set_question(me, confirmed) if me is not None and picture.piece is None else None
         if several:
             asked.append(several)
         out[picture.id] = asked

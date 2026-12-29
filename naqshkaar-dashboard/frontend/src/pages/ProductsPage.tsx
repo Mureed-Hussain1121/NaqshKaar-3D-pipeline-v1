@@ -124,7 +124,7 @@ export default function ProductsPage() {
             {row.original.title}
           </Text>
           <Text size="xs" c="dimmed">
-            {row.original.retailer}{row.original.variant_label && ` · ${row.original.variant_label}`}{row.original.own && " · added by us"}
+            {row.original.retailer}{row.original.variant_label && ` · ${row.original.variant_label}`}{row.original.own && " · added by us"}{row.original.pieces > 1 && ` · set, ${row.original.pieces} pieces`}
             {row.original.edited && " · changed"}{!row.original.is_active && " · no longer listed"}
           </Text>
         </Stack>
@@ -293,7 +293,7 @@ export default function ProductsPage() {
                 <ProductThumb url={p.primary_image_url} size={64} alt={p.title} />
                 <Stack gap={2} style={{ minWidth: 0, flex: 1 }}>
                   <Anchor component={Link} to={`/products/${p.id}`} size="sm" fw={600} lineClamp={2} onClick={(e) => e.stopPropagation()}>{p.title}</Anchor>
-                  <Text size="xs" c="dimmed">{p.retailer} · {formatPrice(p.price, p.currency)} · {formatSize(p.dimensions)}</Text>
+                  <Text size="xs" c="dimmed">{p.retailer} · {formatPrice(p.price, p.currency)} · {formatSize(p.dimensions)}{p.pieces > 1 && ` · set, ${p.pieces} pieces`}</Text>
                   <Group gap={4}><Status3DBadge status={p.status_3d} /><LiveBadge live={p.live} />{p.review_reasons.length > 0 && <ReviewBadge reasons={p.review_reasons} productId={p.id} />}</Group>
                 </Stack>
               </Group>

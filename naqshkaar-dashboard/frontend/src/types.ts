@@ -47,6 +47,7 @@ export interface ProductSummary {
   line_id: string | null;
   variant_label: string | null;
   components: Piece[] | null;
+  pieces: number; // 1: no set
   in_the_bin: boolean;
   status_3d: Status3D;
   latest_asset_id: string | null;
@@ -100,6 +101,7 @@ export interface PhotoMatch {
 export interface Asset {
   id: string;
   product_id: number;
+  piece: string | null; // of a set; null: the product itself
   job_id: string | null;
   engine: string | null;
   status: AssetStatus;
@@ -154,6 +156,7 @@ export interface Asset {
 export interface Job {
   id: string;
   product_id: number;
+  piece: string | null;
   product_title: string | null;
   engine: string;
   status: JobStatus;
@@ -260,6 +263,8 @@ export interface StorageUse {
 export interface HealthItem { code: string; label: string; ok: boolean | null; message: string }
 
 export interface Piece {
+  key?: string; // as the server names it; sent back as `was`, so a renamed piece keeps its models
+  was?: string;
   name: string; category: string; quantity: number;
   width?: string; depth?: string; height?: string; size_source?: "store" | "person";
 }
@@ -327,6 +332,8 @@ export type LiveAction = "publish" | "again" | "refresh" | "hide" | "show" | "de
 
 export interface PublishItem {
   product_id: number;
+  pieces: number;
+  boxes: string[]; // why pieces of the set go without a model
   title: string;
   retailer: string;
   shown_as_a_box: boolean;
@@ -356,9 +363,30 @@ export interface PublishResult {
 export type Corner = [number, number];
 export type SetAnswer = "main_part" | "whole_set";
 
+export interface PlacedPiece {
+  key: string; name: string; x: number; y: number; turn: number; size_m: [number, number, number]; // width, depth, height
+  file_url: string | null; approved: boolean;
+}
+
+export interface SetPiece {
+  key: string; name: string; category: string; quantity: number; main: boolean;
+  size_cm: number[] | null; size_source: "store" | "person";
+  picture_ids: number[]; models: Asset[];
+  state: "no_size" | "approved" | "making" | "to_review" | "failed" | "none";
+  sold_alone: { product_id: number; title: string; asset_id: string | null; size_cm: number[] | null; difference: number | null }[];
+}
+
+export interface TheSet { product_id: number; title: string; count: number; pieces: SetPiece[]; placed: PlacedPiece[] | null }
+
+export interface SplitView {
+  asset_id: string; turn: number; front: string; above: string; size_m: number[]; x: number[]; z: number[]; names: (string | null)[][];
+  how: "gaps" | "sizes" | "none"; pieces: { key: string; name: string; quantity: number }[];
+}
+
 export interface Picture {
   id: number;
   product_id: number;
+  piece: string | null;
   source_url: string;
   listed: boolean;
   width_px: number | null;
@@ -369,7 +397,7 @@ export interface Picture {
   cutout_url: string | null;
   mask_url: string | null;
   mask_version: string;
-  origin: "store" | "upload";
+  origin: "store" | "upload" | "set"; // set: one piece of the photo of the whole set
   file_name: string | null;
   added_by: string | null;
   mark: "main" | "side" | "not_this" | null;
@@ -391,6 +419,7 @@ export type Who = "dashboard" | "person" | "gpu" | "store" | "nobody";
 
 export interface FlowItem {
   product_id: number;
+  pieces: number;
   title: string;
   store: string | null;
   category: string | null;
@@ -417,6 +446,7 @@ export interface FlowRun {
 }
 
 export interface ReviewItem {
+  piece: string | null; // one piece of a set, reviewed like a product
   product: Pick<ProductSummary,
     "id" | "title" | "store" | "category" | "price" | "currency" | "dimensions" | "color" | "material" | "product_url" | "review_reasons">;
   is_flat: boolean;

@@ -16,6 +16,7 @@ import ModelReview from "../components/ModelReview";
 import Pictures from "../components/Pictures";
 import ProductForm, { changesOf, type Draft } from "../components/ProductForm";
 import ProductThumb from "../components/ProductThumb";
+import SetPieces from "../components/SetPieces";
 import UploadModel from "../components/UploadModel";
 import { ASSET_STATUS, explainReason, formatPrice, formatSize, isActiveJob, relativeTime } from "../format";
 import { IconAlertTriangle, IconCube, IconDots, IconExternalLink } from "../icons";
@@ -30,7 +31,8 @@ function draftOf(p: ProductDetail): Draft {
     title: p.title, retailer: p.retailer, category: p.category?.slug ?? null, price: p.price === null ? "" : String(p.price),
     price_date: p.price_checked_at ? new Date(p.price_checked_at).toLocaleDateString("sv") : "", in_stock: p.in_stock !== false,
     width: cm(p.dimensions.width_cm), depth: cm(p.dimensions.depth_cm), height: cm(p.dimensions.height_cm), color: p.color ?? "",
-    material: p.material ?? "", description: p.description ?? "", product_url: p.product_url, components: p.components ?? [],
+    material: p.material ?? "", description: p.description ?? "", product_url: p.product_url,
+    components: (p.components ?? []).map(({ key, ...part }) => ({ ...part, was: key })),
   };
 }
 
@@ -53,6 +55,7 @@ export default function ProductPage() {
         <Tabs.List>
           <Tabs.Tab value="details">Details</Tabs.Tab>
           <Tabs.Tab value="pictures">Pictures ({p.image_count})</Tabs.Tab>
+          {p.pieces > 1 && <Tabs.Tab value="set">Pieces ({p.pieces})</Tabs.Tab>}
           <Tabs.Tab value="models">Models ({p.assets.length})</Tabs.Tab>
           <Tabs.Tab value="jobs">Jobs ({p.jobs.length})</Tabs.Tab>
           <Tabs.Tab value="app">In the app</Tabs.Tab>
@@ -60,6 +63,7 @@ export default function ProductPage() {
         </Tabs.List>
         <Tabs.Panel value="details" pt="md"><Details key={`${p.id} ${p.edits.version}`} p={p} /></Tabs.Panel>
         <Tabs.Panel value="pictures" pt="md"><Pictures productId={p.id} flat={FLAT.has(p.category?.slug ?? "")} fromStore={!p.own} /></Tabs.Panel>
+        <Tabs.Panel value="set" pt="md"><SetPieces productId={p.id} /></Tabs.Panel>
         <Tabs.Panel value="models" pt="md"><Models p={p} /></Tabs.Panel>
         <Tabs.Panel value="jobs" pt="md">
           <Stack gap="xs">
@@ -94,7 +98,7 @@ function Head({ p }: { p: ProductDetail }) {
           {p.live !== "none" && <Badge variant="light" color={p.live === "live" ? "grape" : "gray"}>{p.live === "live" ? "Live" : "Hidden"}</Badge>}
           {p.own && <Badge variant="light" color="blue">Added by us</Badge>}
           {p.selected && <Badge variant="light" color="yellow">On the working list</Badge>}
-          {p.components && <Badge variant="light" color="gray">Set, {p.components.reduce((n, c) => n + c.quantity, 0)} pieces</Badge>}
+          {p.pieces > 1 && <Badge variant="light" color="gray">Set, {p.pieces} pieces</Badge>}
           {!p.is_active && <Badge color="gray">No longer listed by the store</Badge>}
           {p.in_the_bin && <Badge color="red">In the bin</Badge>}
         </Group>
@@ -246,6 +250,7 @@ function Models({ p }: { p: ProductDetail }) {
         <Paper key={a.id} withBorder p="sm">
           <Group justify="space-between">
             <Group gap="xs"><Badge variant="light" color={ASSET_STATUS[a.status]?.color}>{ASSET_STATUS[a.status]?.label}</Badge>
+              {a.piece && <Badge variant="outline" color="gray">{a.piece}</Badge>}
               <Text size="sm">{a.uploaded_by ? `Uploaded by ${a.uploaded_by}` : a.engine} · {relativeTime(a.created_at)}</Text></Group>
             <Group gap="xs">
               <Button size="xs" variant="default" onClick={() => setOpen(open === a.id ? null : a.id)} aria-expanded={open === a.id}>{open === a.id ? "Close" : "Look at it"}</Button>

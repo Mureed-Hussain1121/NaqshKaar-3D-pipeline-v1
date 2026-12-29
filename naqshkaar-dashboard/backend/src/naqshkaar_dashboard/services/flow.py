@@ -227,9 +227,9 @@ def load(db: Session, product_ids: list[int]) -> list[Facts]:
     c = scraper.catalogue.c
     rows = {r["id"]: r for r in db.execute(select(scraper.catalogue).where(c.id.in_(product_ids))).mappings()}
     slugs = dict(db.execute(select(scraper.categories.c.id, scraper.categories.c.slug)).tuples().all())
-    photo = _group(db.scalars(select(ProductPicture).where(ProductPicture.product_id.in_(product_ids))))
-    made = _group(db.scalars(select(Asset).where(Asset.product_id.in_(product_ids))))
-    queue = _group(db.scalars(select(GenerationJob).where(GenerationJob.product_id.in_(product_ids))))
+    photo = _group(db.scalars(select(ProductPicture).where(ProductPicture.product_id.in_(product_ids), ProductPicture.piece.is_(None))))
+    made = _group(db.scalars(select(Asset).where(Asset.product_id.in_(product_ids), Asset.piece.is_(None))))
+    queue = _group(db.scalars(select(GenerationJob).where(GenerationJob.product_id.in_(product_ids), GenerationJob.piece.is_(None))))
     sent = {
         row.product_id: row
         for row in db.execute(
@@ -306,7 +306,7 @@ def overview(db: Session, *, all_products: bool = False, only: set[int] | None =
         best = min(f.assets, key=candidate_order, default=None)
         items.append({
             "product_id": f.product["id"], "title": f.product["title"], "store": stores.get(f.product["store_id"]),
-            "category": f.category, "price": str(f.product["price"]) if f.product["price"] is not None else None,
+            "pieces": questions.count_pieces(f.product) or 1, "category": f.category, "price": str(f.product["price"]) if f.product["price"] is not None else None,
             "in_stock": f.product["in_stock"], "product_url": f.product["product_url"],
             "asset_id": str(best.id) if best else None,
             **{k: v for k, v in asdict(step).items() if k in ("stage", "who", "action", "blocker")},
@@ -330,7 +330,7 @@ def build_flat(db: Session, storage: Storage, picture: ProductPicture) -> Asset:
 
     from PIL import Image
 
-    product = jobs.get_product(db, picture.product_id)
+    product = jobs.product_of(db, picture)
     kind = jobs.category_slug(db, product["category_id"])
     if kind not in flat.FLAT:
         raise jobs.JobError(f"A {kind} is not flat")
@@ -345,7 +345,7 @@ def build_flat(db: Session, storage: Storage, picture: ProductPicture) -> Asset:
     sha256 = hashlib.sha256(data).hexdigest()
     asset_id = uuid.uuid4()
     asset = Asset(
-        id=asset_id, product_id=picture.product_id, picture_id=picture.id, engine_code="flat", status="received",
+        id=asset_id, product_id=picture.product_id, piece=picture.piece, picture_id=picture.id, engine_code="flat", status="received",
         glb_path=f"assets/{asset_id}.glb", size_bytes=len(data), sha256=sha256, candidate=0,
         target_width_cm=product["width_cm"], target_depth_cm=product["depth_cm"], target_height_cm=product["height_cm"],
         runtime_meta={"corners": [list(c) for c in corners]}, worker_scores={}, metrics={},
@@ -371,7 +371,7 @@ def refresh_sizes(db: Session) -> int:
     """Models whose product changed size become stale and are fitted again. Returns how many products that were."""
     count = assets.mark_stale(db)
     for asset in db.scalars(select(Asset).where(Asset.status == "stale")):
-        product = jobs.get_product(db, asset.product_id)
+        product = jobs.product_of(db, asset)
         if product is not None and product["is_active"]:
             assets.check_again(asset)
     db.flush()
@@ -404,9 +404,9 @@ def after_checks(engine: Engine, storage: Storage) -> int:
             text(
                 "SELECT DISTINCT a.product_id, j.engine_code FROM studio.assets a "
                 "JOIN studio.generation_jobs j ON j.id = a.job_id "
-                "WHERE a.status = 'needs_correction' AND a.deleted_at IS NULL AND j.protocol >= 2 AND j.status = 'succeeded' "
+                "WHERE a.status = 'needs_correction' AND a.piece IS NULL AND a.deleted_at IS NULL AND j.protocol >= 2 AND j.status = 'succeeded' "
                 "AND NOT jsonb_exists(j.params, 'gpu_test') "  # a test is measured, not repeated
-                "AND j.id = (SELECT id FROM studio.generation_jobs l WHERE l.product_id = a.product_id "
+                "AND j.id = (SELECT id FROM studio.generation_jobs l WHERE l.product_id = a.product_id AND l.piece IS NULL "
                 "            ORDER BY created_at DESC LIMIT 1)"
             )
         ).all()

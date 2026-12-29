@@ -39,7 +39,7 @@ import yaml
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from naqshkaar_dashboard import images, scraper
+from naqshkaar_dashboard import images, parts, scraper
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import Asset, ProductEdit, ProductPicture, Publication
 from naqshkaar_dashboard.services import app_check, history, pictures
@@ -106,10 +106,11 @@ def handle(source_product_id: str) -> str:
     return slug or "product"
 
 
-def approved_asset(db: Session, product_id: int) -> Asset | None:
+def approved_asset(db: Session, product_id: int, piece: str | None = None) -> Asset | None:
+    """The one approved last: of the product, or of one piece of the set."""
     return db.scalar(
         select(Asset)
-        .where(Asset.product_id == product_id, Asset.status == "approved")
+        .where(Asset.product_id == product_id, Asset.piece.is_not_distinct_from(piece), Asset.status == "approved")
         .order_by(Asset.reviewed_at.desc().nulls_last(), Asset.created_at.desc())
         .limit(1)
     )
@@ -140,6 +141,43 @@ def is_hidden(db: Session, product_id: int) -> bool:
 def file_sha256(asset: Asset) -> str | None:
     """The checksum of the light file, written by the check that made it."""
     return (asset.metrics or {}).get("web_sha256")
+
+
+def piece_models(db: Session, storage: Storage, product: Any) -> tuple[dict[str, Asset], dict[str, str]]:
+    """The approved model of every piece beside the main one, and why a piece goes without one: the app draws a labelled
+    box for it then. A piece never stops its set."""
+    found: dict[str, Asset] = {}
+    without: dict[str, str] = {}
+    for key, part in parts.others(product["components"]).items():
+        asset, name = approved_asset(db, product["id"], key), str(part.get("name") or key)
+        if asset is None:
+            without[key] = f"{name}: no approved model."
+        elif asset.engine_code == "mock" and not _is_this_computer(get_settings().supabase_url):
+            without[key] = f"{name}: only a test model."
+        elif _dims_changed(db, asset):
+            without[key] = f"{name}: its size changed after the model was approved: check it again."
+        elif not asset.web_path or not storage.exists(asset.web_path) or not light_is_current(asset):
+            without[key] = f"{name}: its app version has to be made again."
+        else:
+            found[key] = asset
+    return found, without
+
+
+def piece_path(product: Any, category: str, key: str, asset: Asset) -> str:
+    """A piece's file is named after its model and its content: another file always has another address."""
+    version = (file_sha256(asset) or "x")[:6]
+    return f"models/{category}/{handle(product['source_product_id'])}-{parts.slug(key)}-{asset.id.hex[:8]}-{version}.glb"
+
+
+def with_models(product: Any, paths: dict[str, str]) -> list[dict[str, Any]] | None:
+    """The set's pieces as the contract writes them. What only the dashboard needs to know stays here."""
+    if not parts.is_set(product):
+        return product["components"] or None
+    out = []
+    for key, part in parts.keyed(product["components"]):
+        clean = {k: part[k] for k in ("name", "category", "quantity", *parts.SIZE) if part.get(k) is not None}
+        out.append({**clean, "model_path": paths[key]} if key in paths else clean)
+    return out
 
 
 def is_current(ours: Publication | None, asset: Asset) -> bool:
@@ -198,10 +236,15 @@ def product_issues(product: Any, category: str | None, its_pictures: list[Produc
         out.append(Issue("size", "The size is only a typical size for the category: set the real one (set-dimensions)."))
     elif product["dimension_confidence"] not in ("high", "medium"):
         out.append(Issue("size", "The size is not certain: check it on the store's page and set it (set-dimensions)."))
-    by_person = any(p.chosen and (p.chosen_by or p.accepted_by) for p in its_pictures)
+    for _, part in parts.keyed(product["components"]) if parts.is_set(product) else []:
+        if parts.size_cm(part) is None:
+            out.append(Issue("size", f"The piece “{part.get('name')}” has no size: set it on the product's page."))
+    by_person = any(p.chosen and p.piece is None and (p.chosen_by or p.accepted_by) for p in its_pictures)
     for code in product["review_reasons"] or []:
         name = code.split(":", 1)[0]
         if name in HARMLESS or (name == "variant_picture_unknown" and by_person):
+            continue
+        if name == "set_parts_missing" and parts.is_set(product):  # a person wrote the pieces down
             continue
         kind = ("picture" if name == "variant_picture_unknown"
                 else "size" if "dimension" in name or name == "set_parts_missing" else "review")  # fmt: skip
@@ -254,14 +297,15 @@ def product_photo(db: Session, product_id: int) -> tuple[ProductPicture | None, 
         return person, person.source_url, None
     c = scraper.product_images.c
     listed = db.execute(select(scraper.product_images).where(c.product_id == product_id).order_by(c.position)).all()
-    brought = next((p for p in _pictures(db, product_id) if p.origin == "upload" and p.stored_path and not p.ai_mark
+    brought = next((p for p in _pictures(db, product_id) if p.origin == "upload" and p.piece is None and p.stored_path and not p.ai_mark
                     and p.mark != "not_this"), None)  # fmt: skip
     if not listed and brought is not None:
         return brought, brought.source_url, None
     if not any(i.is_primary for i in listed):
         return person, person.source_url if person else None, None if person else "No main picture for the thumbnail."
     ours = {p.source_url: p for p in _pictures(db, product_id)}
-    real = [i for i in listed if not i.ai_mark and not (i.source_url in ours and ours[i.source_url].ai_mark)]
+    real = [i for i in listed if not i.ai_mark
+            and not (i.source_url in ours and (ours[i.source_url].ai_mark or ours[i.source_url].piece))]  # fmt: skip
     main = next((i for i in real if i.is_primary), None)
     if main is not None:
         return None, main.source_url, None
@@ -270,7 +314,7 @@ def product_photo(db: Session, product_id: int) -> tuple[ProductPicture | None, 
     if best is not None:
         picture = ours.get(best.source_url)
         return (picture if picture is not None and picture.stored_path else None), best.source_url, None
-    accepted = next((p for p in ours.values() if p.ai_mark and "ai" in (p.confirmed or {}) and p.stored_path), None)
+    accepted = next((p for p in ours.values() if p.piece is None and p.ai_mark and "ai" in (p.confirmed or {}) and p.stored_path), None)
     if accepted is not None:
         return accepted, accepted.source_url, None
     return None, None, "An AI made all its pictures: accept one on the review page, or leave the product out."
@@ -295,7 +339,7 @@ def decimal_text(value: Decimal, places: str) -> str:
 
 
 def build_row(product: Any, store_name: str, category: str | None, cfg: PublishConfig,
-              model_path: str, thumbnail_path: str) -> dict[str, Any]:  # fmt: skip
+              model_path: str, thumbnail_path: str, piece_paths: dict[str, str] | None = None) -> dict[str, Any]:  # fmt: skip
     """Every field of contract v1. Prices and sizes are decimal text: a float cannot hold 1234.10 exactly."""
     brand = product["brand"]
     if brand and brand.casefold() in cfg.ignore_brands:
@@ -325,7 +369,7 @@ def build_row(product: Any, store_name: str, category: str | None, cfg: PublishC
         "dimension_confidence": product["dimension_confidence"],
         "color": (product["color"] or "")[:100] or None,
         "material": (product["material"] or "")[:100] or None,
-        "components": product["components"],
+        "components": with_models(product, piece_paths or {}),
         "model_path": model_path,
         "thumbnail_path": thumbnail_path,
         "model_format": "glb",
@@ -538,6 +582,12 @@ def publish_product(
     as_a_box = shown_as_a_box(asset)
     if not verdict.ok and not (as_a_box and verdict.readable):
         return Result(product_id, "skipped", verdict.message, row, model_path, thumbnail_path)
+    models, without = piece_models(db, storage, product)
+    for key, part in parts.others(row["components"]).items():
+        if key in models:
+            verdict = app_check.check(storage.path(models[key].web_path), part["width"], part["depth"], part["height"])
+            if not verdict.ok and not (shown_as_a_box(models[key]) and verdict.readable):
+                return Result(product_id, "skipped", f"{part['name']}: {verdict.message}", row, model_path, thumbnail_path)
 
     if rehearsal:
         return Result(product_id, "dry_run", "Rehearsal only. " + MOCK_REASON, row, model_path, thumbnail_path)
@@ -562,6 +612,7 @@ def publish_product(
                 return Result(product_id, "skipped", f"Supabase has no row {replaces}.", row)
             overwrite_manual = True
         row = for_table(row, set(existing or supabase.sample_row() or {}))
+        files = [f for f in files if f.path in files_in(row)]  # a table without `components` cannot hold the pieces
     except SupabaseError as exc:
         return _failed(db, product_id, asset, str(exc), row, by, dry_run)
     if existing and not mine and not overwrite_manual:
@@ -572,6 +623,8 @@ def publish_product(
         return Result(product_id, "skipped", "Already published, and nothing has changed.", row, model_path, thumbnail_path)
 
     note = " The app will show it as a box." if as_a_box else ""
+    if without:
+        note += f" {len(without)} of its pieces will be labelled boxes." if len(without) > 1 else " One of its pieces will be a labelled box."
     change = Change(
         product_id, "publish",
         f"Would upload {len(files)} files and {'update its row' if existing else 'add a new row'}.{note}",
@@ -618,9 +671,24 @@ def _row_and_files(db: Session, storage: Storage, image_client: httpx.Client, pr
             picture = images.fetch(photo_url, image_client, get_settings().max_input_image_mb * 1024 * 1024)
         return images.to_webp(picture, cfg.thumbnail_max_px)
 
-    files = [File(model_path, "model/gltf-binary", lambda: storage.path(asset.web_path).read_bytes()),
-             File(thumbnail_path, "image/webp", thumbnail)]  # fmt: skip
-    return build_row(product, store_name, category, cfg, model_path, thumbnail_path), files, photo_url
+    def model(path: str) -> Callable[[], bytes]:
+        return lambda: storage.path(path).read_bytes()
+
+    files = [File(model_path, "model/gltf-binary", model(asset.web_path)), File(thumbnail_path, "image/webp", thumbnail)]
+    piece_paths = {}
+    for key, piece in piece_models(db, storage, product)[0].items():
+        path = _live_piece_path(ours, piece_path(product, category, key, piece))
+        if again:
+            path = f"{piece_path(product, category, key, piece)[:-4]}{fresh}.glb"
+        piece_paths[key] = path
+        files.append(File(path, "model/gltf-binary", model(piece.web_path)))
+    return build_row(product, store_name, category, cfg, model_path, thumbnail_path, piece_paths), files, photo_url
+
+
+def _live_piece_path(ours: Publication | None, path: str) -> str:
+    """The address the same file has in the app now: published again, it got `-r3` at its end."""
+    known = files_in(ours.payload) if ours is not None else set()
+    return next((p for p in sorted(known) if p == path or p.startswith(f"{path[:-4]}-r")), path)
 
 
 def _failed(db: Session, product_id: int, asset: Asset | None, error: str, row: dict, by: str, dry_run: bool) -> Result:
@@ -729,7 +797,7 @@ def standing(db: Session, storage: Storage, product_id: int) -> dict[str, Any] |
     last = db.scalar(select(Publication).where(Publication.product_id == product_id).order_by(Publication.id.desc()).limit(1))
     changed: dict[str, tuple[Any, Any]] = {}
     if ours is not None and not reasons and asset is not None:
-        changed = _changed(db, product, asset, ours)
+        changed = _changed(db, storage, product, asset, ours)
     if ours is not None and is_hidden(db, product_id):
         state = "hidden"
     elif ours is not None and reasons:
@@ -741,6 +809,7 @@ def standing(db: Session, storage: Storage, product_id: int) -> dict[str, Any] |
     return {
         "product_id": product_id, "title": product["title"], "retailer": product["retailer"], "state": state, "reasons": reasons,
         "asset_id": str(asset.id) if asset else None, "shown_as_a_box": bool(asset and shown_as_a_box(asset)),
+        "pieces": parts.how_many(product), "boxes": sorted(piece_models(db, storage, product)[1].values()) if parts.is_set(product) else [],
         "may_stand_backwards": bool(asset and may_stand_backwards(asset)),
         "published_at": ours.created_at.isoformat() if ours else None, "published_by": ours.published_by if ours else None,
         "model_path": ours.model_path if ours else None, "supabase_id": ours.supabase_id if ours else None,
@@ -749,10 +818,23 @@ def standing(db: Session, storage: Storage, product_id: int) -> dict[str, Any] |
     }  # fmt: skip
 
 
-def _changed(db: Session, product: Any, asset: Asset, ours: Publication) -> dict[str, tuple[Any, Any]]:
+def _in_words(components: Any) -> str:
+    """The pieces for a person: "Bed 193.0 x 213.4 x 121.9, 2 x Side table 45.0 x 40.0 x 50.0 (model 9f2c11)"."""
+    out = []
+    for _, part in parts.keyed(components):
+        size = " x ".join(str(part.get(k)) for k in parts.SIZE)
+        model = f" (model {str(part['model_path']).rsplit('/', 1)[-1][-10:-4]})" if part.get("model_path") else ""
+        out.append(f"{part['quantity']} x {part['name']} {size}{model}" if (part.get("quantity") or 1) > 1 else f"{part['name']} {size}{model}")
+    return ", ".join(out) or "one piece"
+
+
+def _changed(db: Session, storage: Storage, product: Any, asset: Asset, ours: Publication) -> dict[str, tuple[Any, Any]]:
     store, category, _ = context(db, product)
-    row = build_row(product, store, category, load_config(), ours.model_path or "", ours.thumbnail_path or "")
+    paths = {k: _live_piece_path(ours, piece_path(product, category, k, a)) for k, a in piece_models(db, storage, product)[0].items()}
+    row = build_row(product, store, category, load_config(), ours.model_path or "", ours.thumbnail_path or "", paths)
     changed = differences(ours.payload, for_table(row, set(ours.payload)))
+    if "components" in changed:
+        changed["components"] = (_in_words(changed["components"][0]), _in_words(changed["components"][1]))
     if not is_current(ours, asset):
         changed["model"] = ("the model that is live", "a newer one")
     photo, url, _ = product_photo(db, product["id"])
@@ -763,6 +845,6 @@ def _changed(db: Session, product: Any, asset: Asset, ours: Publication) -> dict
 
 def overview(db: Session, storage: Storage) -> list[dict[str, Any]]:
     """Every product that has an approved model or is in the app, with what it needs."""
-    ids = set(db.scalars(select(Asset.product_id).where(Asset.status == "approved")).all()) | set(published_ids(db))
+    ids = set(db.scalars(select(Asset.product_id).where(Asset.status == "approved", Asset.piece.is_(None))).all()) | set(published_ids(db))
     binned = set(db.scalars(select(ProductEdit.product_id).where(ProductEdit.deleted_at.is_not(None))))
     return [s for i in sorted(ids - binned) if (s := standing(db, storage, i)) is not None]
