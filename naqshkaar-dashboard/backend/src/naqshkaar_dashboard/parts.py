@@ -102,7 +102,10 @@ _BESIDE = frozenset({"nightstand", "side_table"})
 _SOFAS = frozenset({"sofa", "armchair"})
 _FOOT = re.compile(r"\b(bench|ottoman|pouff?e?|stool)\b", re.IGNORECASE)
 GAP_M = 0.05
-LEGROOM_M = 0.45
+# as the app: the spaces its check asks for (0.45, 0.60 and 0.90 m) and 2 cm more
+LEGROOM_M = 0.47
+FOOT_ROOM_M = 0.62
+WAY_IN_M = 0.92
 
 
 def family(category: str) -> str:
@@ -168,7 +171,7 @@ def _around_a_bed(pieces: list[Piece], kind: list[str], bed: int) -> list[Spot]:
     bed_x, bed_y, _ = out[bed]
     cursor = bed_x - (sum(pieces[i][2] for i in foot) + GAP_M * (len(foot) - 1)) / 2
     for i in foot:
-        out[i] = (cursor + pieces[i][2] / 2, bed_y - pieces[bed][3] / 2 - GAP_M - pieces[i][3] / 2, 0.0)
+        out[i] = (cursor + pieces[i][2] / 2, bed_y - pieces[bed][3] / 2 - FOOT_ROOM_M - pieces[i][3] / 2, 0.0)
         cursor += pieces[i][2] + GAP_M
     return out
 
@@ -182,14 +185,18 @@ def _a_u_of_sofas(pieces: list[Piece], kind: list[str], seats: list[int]) -> lis
     main_x, main_y, _ = out[main]
     front = main_y - pieces[main][3] / 2
     table_width = max((pieces[i][2] for i in tables), default=0.0)
-    inner = max(pieces[main][2] / 2, table_width / 2 + LEGROOM_M if tables else 0.0)
-    for members, side in ((sides[0::2], -1.0), (sides[1::2], 1.0)):
+    left, right = sides[0::2], sides[1::2]
+    way_in = WAY_IN_M if right else LEGROOM_M  # with seats on one side only, the other side is open
+    legs = WAY_IN_M if len(left) > 1 else LEGROOM_M  # the first of two seats is reached past the second
+    inner = max(pieces[main][2], table_width + legs + way_in if tables else 0.0) / 2
+    table_x = main_x + min(0.0, inner - way_in - table_width / 2)
+    for members, side in ((left, -1.0), (right, 1.0)):
         cursor = front - GAP_M
         for i in members:  # turned a quarter: its width runs along y, its front faces the middle
             out[i] = (main_x + side * (inner + pieces[i][3] / 2), cursor - pieces[i][2] / 2, 90.0 if side < 0 else 270.0)
             cursor -= pieces[i][2] + GAP_M
     cursor = front - LEGROOM_M
     for i in tables:
-        out[i] = (main_x, cursor - pieces[i][3] / 2, 0.0)
+        out[i] = (table_x, cursor - pieces[i][3] / 2, 0.0)
         cursor -= pieces[i][3] + LEGROOM_M
     return out
