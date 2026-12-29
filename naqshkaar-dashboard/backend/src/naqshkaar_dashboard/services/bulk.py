@@ -88,20 +88,20 @@ def live_task(run: tasks.Run) -> str | None:
     done = 0
     try:
         for product_id in run.left(ids):
-            run.say(f"{LIVE_WORDS[action]}: {len(run._finished) + 1} of {len(ids)}", len(run._finished), len(ids))
+            run.say(f"{LIVE_WORDS[action]}: {run.at + 1} of {len(ids)}", run.at, len(ids))
             with run.item(product_id) as db:
                 try:
                     result = live_action(db, run.storage, supabase, client, product_id, action, by=run.by, columns=columns)
                     title = (jobs.get_product(db, product_id) or {}).get("title", product_id)
                 except JobError as exc:
-                    run.went_wrong(f"#{product_id}: {exc}")
+                    run.went_wrong(f"#{product_id}: {exc}", product_id)
                     continue
                 if result.status == "published":
                     done += 1
                 elif result.status == "failed" and "cannot be reached" in result.message:
                     raise tasks.Problem(f"{result.message}. {done} of {len(ids)} are done; try again to go on.")
                 else:
-                    run.went_wrong(f"{title}: {result.message}")
+                    run.went_wrong(f"{title}: {result.message}", product_id)
     finally:
         supabase.close()
         client.close()
@@ -136,7 +136,7 @@ def light_task(run: tasks.Run) -> str | None:
     ids, done = run.params["ids"], 0
     for asset_id in run.left(ids):
         run.wait_for_room(get_settings().light_free_gb)
-        run.say(f"Model {len(run._finished) + 1} of {len(ids)}, about 16 seconds each", len(run._finished), len(ids))
+        run.say(f"Model {run.at + 1} of {len(ids)}, about 16 seconds each", run.at, len(ids))
         with machine.HEAVY, run.item(asset_id) as db:
             asset = db.get(Asset, uuid.UUID(asset_id))
             if asset is None:
@@ -144,14 +144,14 @@ def light_task(run: tasks.Run) -> str | None:
             try:
                 good = assets.remake_light(db, run.storage, asset)
             except JobError as exc:
-                run.went_wrong(f"{asset_id[:8]}: {exc}")
+                run.went_wrong(f"{asset_id[:8]}: {exc}", asset_id)
                 continue
             if good:
                 done += 1
                 history.note(db, run.by, "light_made", product_id=asset.product_id, ref=asset_id)
             else:
                 why = next((c["message"] for c in asset.checks if c["outcome"] == "fail" and c["code"] in assets.LIGHT_CODES), "")
-                run.went_wrong(f"{asset_id[:8]}: {why}")
+                run.went_wrong(f"{asset_id[:8]}: {why}", asset_id)
     run.result = {"done": done, "of": len(ids)}
     return f"{done} of {len(ids)} made" if done or not run.problems else None
 
@@ -183,7 +183,7 @@ def make_many(run: tasks.Run) -> str | None:
     p, made = run.params, 0
     shop, remover = None, make.background_remover()
     for product_id in run.left(p["ids"]):
-        n = len(run._finished)
+        n = run.at
         run.say(f"Product {n + 1} of {len(p['ids'])}", n, len(p["ids"]))
         try:
             with tasks.session_scope(run.engine) as db:
@@ -203,9 +203,7 @@ def make_many(run: tasks.Run) -> str | None:
                 made += bool(make.ask(db, run.storage, product_id=product_id, picture_ids=[chosen.id], engine_code=p["engine"],
                                       candidates=p["candidates"], params=p["params"], by=run.by))  # fmt: skip
         except (JobError, cutout.CutoutModelMissing, cutout.OutOfMemory) as exc:
-            run.went_wrong(f"#{product_id}: {exc}")
-            with run.item(product_id):
-                pass
+            run.went_wrong(f"#{product_id}: {exc}", product_id)
     run.result = {"done": made, "of": len(p["ids"])}
     return f"{made} of {len(p['ids'])} are on their way" if made or not run.problems else None
 
@@ -217,14 +215,14 @@ def fetch_pictures(run: tasks.Run) -> str:
         ids = [p.id for p in pictures.sync(db, run.params["product_id"]) if p.listed and p.origin == "store"]
     shop, fetched = make.picture_shop(), 0
     for picture_id in run.left(ids):
-        run.say(f"Picture {len(run._finished) + 1} of {len(ids)}", len(run._finished), len(ids))
+        run.say(f"Picture {run.at + 1} of {len(ids)}", run.at, len(ids))
         with run.item(picture_id) as db:
             try:
                 fetched += pictures.fetch(db, run.storage, shop, db.get(ProductPicture, picture_id))
             except pictures.StoreRefused as exc:
                 raise tasks.Problem(str(exc)) from exc
             except pictures.TryLater as exc:
-                run.went_wrong(str(exc))
+                run.went_wrong(str(exc), picture_id)
     with tasks.session_scope(run.engine) as db:
         pictures.preselect(db, run.params["product_id"])
     return f"{fetched} new picture(s)"

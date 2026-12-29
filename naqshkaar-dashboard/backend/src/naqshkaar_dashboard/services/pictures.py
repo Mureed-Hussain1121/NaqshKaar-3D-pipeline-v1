@@ -146,7 +146,8 @@ def chosen(db: Session, product_id: int, piece: str | None = None) -> ProductPic
 
 def sync(db: Session, product_id: int) -> list[ProductPicture]:
     """One row per picture on the product's page. A picture that left the page is kept, marked as not listed."""
-    rows = {p.source_url: p for p in all_of(db, product_id)}
+    everything = select(ProductPicture).where(ProductPicture.product_id == product_id).execution_options(include_deleted=True)
+    rows = {p.source_url: p for p in db.scalars(everything)}  # one in the bin too: it is not fetched again
     listed = db.execute(
         select(scraper.product_images)
         .where(scraper.product_images.c.product_id == product_id)
@@ -160,6 +161,8 @@ def sync(db: Session, product_id: int) -> list[ProductPicture]:
                 product_id=product_id, source_url=url, scores={}, cutout_meta={}, chosen=False, confirmed={}
             )
             db.add(picture)
+        if picture.deleted_at is not None:
+            continue
         if "order" not in (picture.confirmed or {}):
             picture.position = row.position
         picture.listed = True
@@ -252,12 +255,13 @@ def _store_cutout(db: Session, storage: Storage, picture: ProductPicture, img: I
 
 
 def cut_out(db: Session, storage: Storage, remover: cutout.Remover, pictures: list[ProductPicture]) -> int:
-    """Make the missing cut-outs of `pictures`. A store picture that is already transparent is used as it is."""
+    """Make the missing cut-outs of `pictures`. A store picture that is already transparent is used as it is. A photo of a
+    set, taken for one of its pieces, is never cut out by itself: the remover would keep every piece in it."""
     todo: list[tuple[ProductPicture, Image.Image]] = []
     for picture in pictures:
         if picture.cutout_path and storage.exists(picture.cutout_path):
             continue
-        if not picture.stored_path:
+        if not picture.stored_path or picture.origin == "set":
             continue
         img = original(storage, picture)
         if img.mode == "RGBA":
@@ -312,6 +316,15 @@ def preselect(db: Session, product_id: int) -> ProductPicture | None:
     best = next((p for p in same if p.cutout_path and not _bad_cutout(p)), None)
     best = best or next((p for p in same if not p.cutout_path), usable[0] if usable else None)
     if best is not None and best is not now:
+        set_chosen(db, best, None)
+    return best
+
+
+def next_of_a_piece(db: Session, product_id: int, piece: str) -> ProductPicture | None:
+    """The chosen picture of a piece is gone: the best of its others, when there is one."""
+    rows = [p for p in all_of(db, product_id) if p.piece == piece and p.stored_path and not p.error and p.mark != "not_this"]
+    best = next((p for p in rows if p.cutout_path), rows[0] if rows else None)
+    if best is not None:
         set_chosen(db, best, None)
     return best
 

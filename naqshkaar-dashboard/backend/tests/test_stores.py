@@ -225,6 +225,14 @@ def test_a_held_price_is_not_as_of_today(client, A, waiting):
     assert client.get(f"/api/products/{waiting[1]}", headers=A).json()["price_checked_at"].startswith("2026-12-20T08:00")
 
 
+def test_a_refused_price_leaves_ours_with_the_day_it_was_seen(client, A, make_product, db):
+    product = make_product()["id"]
+    with db.begin() as conn:
+        conn.execute(text("UPDATE public.products SET last_scraped_at = now(), attributes = :a WHERE id = :i"),
+                     {"i": product, "a": json.dumps({"refused": {"price": "99"}, "price_seen": "2026-12-01T08:00:00+00:00"})})  # fmt: skip
+    assert client.get(f"/api/products/{product}", headers=A).json()["price_checked_at"].startswith("2026-12-01T08:00")
+
+
 # ------------------------------------------------------------------------------ sizes in a picture
 
 

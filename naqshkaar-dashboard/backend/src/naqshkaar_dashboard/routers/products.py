@@ -300,6 +300,8 @@ def cut_out(picture_id: int, db: Session = Depends(get_db), key: ApiKey = Depend
     picture = db.get(ProductPicture, picture_id)
     if picture is None or picture.deleted_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such picture")
+    if picture.origin == "set":
+        raise HTTPException(409, "It shows the whole set. Say where this piece is: “Click the object”, or draw a box around it")
     task = tasks.add(db, "cut_out", "Remove the background of a picture", {"picture_ids": [picture_id]}, key.name,
                      key=f"cut {picture_id}")  # fmt: skip
     db.commit()

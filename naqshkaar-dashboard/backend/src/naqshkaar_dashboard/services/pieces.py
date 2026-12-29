@@ -354,19 +354,41 @@ def renamed(db: Session, product_id: int, before: Any, after: Any, moves: dict[s
     claimed = {target for key, target in moves.items() if key != target}
     for key, place in old.items():
         target = moves.get(key, key)
-        if key not in moves and key in claimed and place is not None:
-            steps.append((place, f"{key} (before)"))  # gone, and another piece has its name now
+        gone = key not in moves and (key in claimed or key not in new)
+        if gone and (place is None or key in claimed):
+            # it is not in the set any more, and another piece has its name or is the main one now
+            steps.append((place, f"{key} (before)"))
         elif target in new and new[target] != place:
             steps.append((place, new[target]))
     for n, (source, _) in enumerate(steps):  # through a name nobody has: two pieces may change places
         for model in OF_A_PIECE:
             db.execute(_all_of(model, product_id, source).values(piece=f"~{n}"))
     for n, (_, target) in enumerate(steps):
+        if target is not None and target.endswith(" (before)"):  # nothing of it is chosen any more
+            db.execute(_all_of(ProductPicture, product_id, f"~{n}").values(chosen=False, chosen_by=None))
         for model in OF_A_PIECE:
             db.execute(_all_of(model, product_id, f"~{n}").values(piece=target))
     if steps:
         db.flush()
         db.expire_all()
+
+
+def back_to(current: Any, store: Any) -> dict[str, str]:
+    """Which piece of the store's list each piece of ours is, when it got another name: the one in the same place, else the
+    one of the same size."""
+    ours, theirs = parts.keyed(current), parts.keyed(store)
+    names, free = {k for k, _ in theirs}, {k for k, _ in theirs} - {k for k, _ in ours}
+    moves: dict[str, str] = {}
+    for n, (key, part) in enumerate(ours):
+        if key in names:
+            continue
+        same_place = [theirs[n][0]] if n < len(theirs) else []
+        same_size = [k for k, p in theirs if parts.size_cm(p) is not None and parts.size_cm(p) == parts.size_cm(part)]
+        target = next((k for k in (*same_place, *same_size) if k in free), None)
+        if target is not None:
+            moves[key] = target
+            free.discard(target)
+    return moves
 
 
 def _all_of(model: Any, product_id: int, piece: str | None):

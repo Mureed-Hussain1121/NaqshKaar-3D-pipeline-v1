@@ -14,7 +14,7 @@ import { IconAlertTriangle, IconCheck, IconDatabase, IconInfoCircle, IconX } fro
 import type { BinItem, DashboardSettings, HistoryItem, Quality } from "../types";
 import { useAct } from "../work";
 
-const TABS = [["health", "Health"], ["keys", "Keys"], ["quality", "Quality"], ["storage", "Storage"], ["backups", "Backups"], ["bin", "Bin"], ["history", "History"]] as const;
+const TABS = [["health", "Health"], ["keys", "Keys"], ["quality", "Quality"], ["stores", "Stores"], ["storage", "Storage"], ["backups", "Backups"], ["bin", "Bin"], ["history", "History"]] as const;
 
 export default function SettingsPage() {
   const [params, setParams] = useSearchParams();
@@ -27,6 +27,7 @@ export default function SettingsPage() {
         <Tabs.Panel value="health" pt="md"><Health /></Tabs.Panel>
         <Tabs.Panel value="keys" pt="md"><Keys /></Tabs.Panel>
         <Tabs.Panel value="quality" pt="md"><QualityPresets /></Tabs.Panel>
+        <Tabs.Panel value="stores" pt="md"><ScraperFolder /></Tabs.Panel>
         <Tabs.Panel value="storage" pt="md"><Storage /></Tabs.Panel>
         <Tabs.Panel value="backups" pt="md"><Backups /></Tabs.Panel>
         <Tabs.Panel value="bin" pt="md"><Bin /></Tabs.Panel>
@@ -163,6 +164,25 @@ function Storage() {
         ))}
         <Group justify="flex-end"><Button disabled={!codes.length} loading={act.isPending} onClick={() => act.mutate({ run: () => api.freeSpace(codes), then: (r: { files: number; bytes: number }) => setCodes((c) => (r ? [] : c)), done: "Freed" })}>Free {formatBytes(free)}</Button></Group>
       </Stack>
+    </Stack>
+  );
+}
+
+/** Where the program that reads the stores is on this computer. */
+function ScraperFolder() {
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings });
+  const act = useAct();
+  const [folder, setFolder] = useState<string | null>(null);
+  if (settings.isPending) return <Skeleton h={120} />;
+  if (settings.error) return <Problem error={settings.error} />;
+  const now = settings.data.scraper_folder;
+  return (
+    <Stack gap="md">
+      <Text size="sm" c="dimmed">The Stores page starts the scraper from this folder. It is usually the folder Naqshkaar-Catalogue-Scapper-v1 beside this project.</Text>
+      <Group align="flex-end" gap="sm">
+        <TextInput label="Folder of the scraper" value={folder ?? now} onChange={(e) => setFolder(e.currentTarget.value)} style={{ flex: "1 1 300px" }} />
+        <Button variant="default" disabled={folder === null || folder === now} loading={act.isPending} onClick={() => act.mutate({ run: () => api.setSetting("scraper_folder", folder), done: "Saved", then: () => setFolder(null) })}>Save the folder</Button>
+      </Group>
     </Stack>
   );
 }

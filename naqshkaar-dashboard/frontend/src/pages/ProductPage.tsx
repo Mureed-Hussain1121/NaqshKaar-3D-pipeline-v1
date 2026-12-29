@@ -4,7 +4,7 @@ import {
   ActionIcon, Alert, Anchor, Badge, Button, Center, Group, Loader, Menu, Modal, Paper, Skeleton, Stack, Table, Tabs, Text, TextInput, Title,
 } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { api, ApiError } from "../api";
@@ -14,7 +14,7 @@ import HistoryList from "../components/HistoryList";
 import JobCard from "../components/JobCard";
 import ModelReview from "../components/ModelReview";
 import Pictures from "../components/Pictures";
-import ProductForm, { changesOf, type Draft } from "../components/ProductForm";
+import ProductForm, { changesOf, keepTyped, type Draft } from "../components/ProductForm";
 import ProductThumb from "../components/ProductThumb";
 import SetPieces from "../components/SetPieces";
 import UploadModel from "../components/UploadModel";
@@ -61,7 +61,8 @@ export default function ProductPage() {
           <Tabs.Tab value="app">In the app</Tabs.Tab>
           <Tabs.Tab value="history">History</Tabs.Tab>
         </Tabs.List>
-        <Tabs.Panel value="details" pt="md"><Details key={`${p.id} ${p.edits.version}`} p={p} /></Tabs.Panel>
+        {/* kept while another tab is open: what was typed is not lost */}
+        <Tabs.Panel value="details" pt="md" keepMounted><Details key={p.id} p={p} /></Tabs.Panel>
         <Tabs.Panel value="pictures" pt="md"><Pictures productId={p.id} flat={FLAT.has(p.category?.slug ?? "")} fromStore={!p.own} /></Tabs.Panel>
         <Tabs.Panel value="set" pt="md"><SetPieces productId={p.id} /></Tabs.Panel>
         <Tabs.Panel value="models" pt="md"><Models p={p} /></Tabs.Panel>
@@ -175,7 +176,7 @@ function Reasons({ p }: { p: ProductDetail }) {
           return (
             <Group key={raw} justify="space-between" gap="xs" align="flex-start">
               <Text size="sm" style={{ flex: "1 1 260px" }}><b>{r.label}.</b> {r.help}</Text>
-              {bySize(raw) ? <Text size="sm" c="dimmed">{raw.startsWith("set_parts") ? "Give each piece its size below" : "Set the size below"}</Text> : (
+              {raw.startsWith("change_held") ? <Button size="xs" variant="default" component={Link} to="/stores">Decide on Stores</Button> : bySize(raw) ? <Text size="sm" c="dimmed">{raw.startsWith("set_parts") ? "Give each piece its size below" : "Set the size below"}</Text> : (
                 <Button size="xs" variant="default" loading={act.isPending} onClick={() => act.mutate({ run: () => api.acceptReason(p.id, p.edits.version, raw), done: "Settled" })}>It is right as it is</Button>
               )}
             </Group>
@@ -189,8 +190,16 @@ function Reasons({ p }: { p: ProductDetail }) {
 function Details({ p }: { p: ProductDetail }) {
   const refresh = useRefresh();
   const act = useAct();
-  const before = useMemo(() => draftOf(p), [p]);
+  const [{ version, before }, setBase] = useState(() => ({ version: p.edits.version, before: draftOf(p) }));
   const [draft, setDraft] = useState(before);
+  const [others, setOthers] = useState(false); // it changed under what was typed
+  if (p.edits.version !== version) {
+    const fresh = draftOf(p);
+    const next = keepTyped(before, draft, fresh);
+    setBase({ version: p.edits.version, before: fresh });
+    setDraft(next);
+    setOthers(Object.keys(changesOf(fresh, next, p.own)).length > 0);
+  }
   const [wrong, setWrong] = useState<{ field: string; message: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const changes = changesOf(before, draft, p.own);
@@ -206,6 +215,7 @@ function Details({ p }: { p: ProductDetail }) {
     setWrong(null);
     try {
       await api.changeProduct(p.id, p.edits.version, changes);
+      setOthers(false);
       refresh();
     } catch (e) {
       const error = e as ApiError;
@@ -223,8 +233,8 @@ function Details({ p }: { p: ProductDetail }) {
       )}
       {dirty && (
         <Paper withBorder p="sm" className="bulk-bar">
-          <Group justify="space-between"><Text size="sm">Not saved yet</Text>
-            <Group gap="xs"><Button variant="default" onClick={() => { setDraft(before); setWrong(null); }}>Undo</Button><Button loading={saving} onClick={() => void save()}>Save</Button></Group></Group>
+          <Group justify="space-between"><Text size="sm">Not saved yet{others && ". The product was changed meanwhile; what you typed is still here."}</Text>
+            <Group gap="xs"><Button variant="default" onClick={() => { setDraft(before); setWrong(null); setOthers(false); }}>Undo</Button><Button loading={saving} onClick={() => void save()}>Save</Button></Group></Group>
         </Paper>
       )}
       {spec.length > 0 && (

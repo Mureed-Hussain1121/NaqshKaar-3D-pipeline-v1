@@ -197,28 +197,35 @@ def start(db: Session, store: str, way: str, by: str) -> Task:
 
 def due(db: Session, now: datetime) -> list[str]:
     """The stores whose daily run is due at this moment (`now` in this computer's own time)."""
+    return [store for store, _ in _waiting(db, now)]
+
+
+def _waiting(db: Session, now: datetime) -> list[tuple[str, str]]:
+    """Each store whose run is due, and the day the run belongs to: one missed late in the evening is made up for after
+    midnight, and is still yesterday's."""
     plan = options.get(db, "prices_every_day")
     if not plan["on"] or not plan["stores"]:
         return []
     hour, minute = map(int, plan["at"].split(":"))
-    at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if not at <= now <= at + timedelta(hours=LATE_HOURS):
+    today = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    at = next((t for t in (today, today - timedelta(days=1)) if t <= now <= t + timedelta(hours=LATE_HOURS)), None)
+    if at is None:
         return []
     day = at.date().isoformat()
     made = set(db.scalars(select(Task.params["daily"].astext).where(Task.kind == "scrape", Task.params["daily"].astext.is_not(None))))
-    return [s for s in plan["stores"] if f"{day} {s}" not in made]
+    return [(s, day) for s in plan["stores"] if f"{day} {s}" not in made]
 
 
 def start_due(db: Session, now: datetime | None = None) -> int:
     now = now or datetime.now().astimezone()
     count = 0
-    for store in due(db, now):
+    for store, day in _waiting(db, now):
         try:
             task = start(db, store, "known", "every day")
         except JobError as exc:  # the scraper is gone: said once a day, not every minute
             task = tasks.add(db, "scrape", f"Update prices and stock: {store}", {"store": store, "way": "known"}, "every day")
             task.status, task.error, task.finished_at = "failed", str(exc), now
-        task.params = {**task.params, "daily": f"{now.date().isoformat()} {store}"}
+        task.params = {**task.params, "daily": f"{day} {store}"}
         db.flush()
         count += 1
     return count
@@ -227,8 +234,9 @@ def start_due(db: Session, now: datetime | None = None) -> int:
 # ------------------------------------------------------------------------------ a run, as a task
 
 
-def _log(folder: Path, task_id: int) -> Path:
-    return folder / f"{task_id}.jsonl"
+def _log(folder: Path, task_id: int, attempt: int = 0) -> Path:
+    """What one run said. "Try again" is another run, with a file of its own."""
+    return folder / (f"{task_id}-{attempt}.jsonl" if attempt else f"{task_id}.jsonl")
 
 
 def _lines(path: Path, wait: Callable[[float], None], alive: Callable[[], bool]) -> Iterator[dict[str, Any] | None]:
@@ -263,11 +271,14 @@ def scrape(run: tasks.Run) -> str | None:
         folder = folder_of(db)
     place = run.storage.root / "scraper"
     place.mkdir(parents=True, exist_ok=True)
-    log = _log(place, run.id)
+    log = _log(place, run.id, int(run.params.get("attempt") or 0))
     process: subprocess.Popen[bytes] | None = None
-    if not (log.is_file() and time.time() - log.stat().st_mtime < QUIET_SECONDS and not _ended(log)):
+    # it goes on, or it ended while the dashboard was away: then its last words are read, and the store is not asked again
+    ours = log.is_file() and log.stat().st_mtime >= run.started_at.timestamp() - 1  # not one of another database's task
+    goes_on = ours and (_ended(log) or time.time() - log.stat().st_mtime < QUIET_SECONDS)
+    if not goes_on:
         run.say(f"Starting the scraper for {store}")
-        with log.open("wb") as out:
+        with log.open("ab" if ours else "wb") as out:
             process = subprocess.Popen(  # noqa: S603 - a fixed program, a checked store name, no shell
                 command(folder, "scrape", _slug(store), *WAYS[way][1], "--events"), cwd=folder, env=_surroundings(folder),
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
@@ -340,9 +351,11 @@ def _words(requests: int, counts: dict[str, int], last: str) -> str:
 
 def log_of(storage_root: Path, task_id: int, most: int = 200) -> list[dict[str, Any]]:
     """The last lines of a run, for the page."""
-    path = _log(storage_root / "scraper", int(task_id))
-    if not path.is_file():
+    place = storage_root / "scraper"
+    made = [p for p in (_log(place, int(task_id), n) for n in range(100)) if p.is_file()]
+    if not made:
         return []
+    path = max(made, key=lambda p: p.stat().st_mtime)
     out = []
     for line in _tail(path, 200_000).splitlines()[-most:]:
         try:

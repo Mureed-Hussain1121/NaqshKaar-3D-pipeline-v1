@@ -25,7 +25,7 @@ from naqshkaar_dashboard.models import (
     ProductPicture,
     Publication,
 )
-from naqshkaar_dashboard.services import edits, history, jobs, publish
+from naqshkaar_dashboard.services import edits, history, jobs, pictures, publish
 from naqshkaar_dashboard.services.jobs import JobError, get_product, now_utc
 from naqshkaar_dashboard.storage import Storage
 
@@ -86,10 +86,16 @@ def put(db: Session, kind: str, ref: str, by: str) -> Any:
                                                           GenerationJob.status.in_(ACTIVE_JOB_STATUSES))):  # fmt: skip
             jobs.cancel_job(job)
         edits._touched(row, by)
-    if kind == "picture" and row.chosen:
+    was_chosen = kind == "picture" and row.chosen
+    if was_chosen:
         row.chosen, row.chosen_by = False, None
     row.deleted_at, row.deleted_by = now_utc(), by
     db.flush()
+    if was_chosen:  # the next best one, or the product would stand without a main picture
+        if row.piece is None:
+            pictures.preselect(db, row.product_id)
+        else:
+            pictures.next_of_a_piece(db, row.product_id, row.piece)
     if kind == "model":
         from naqshkaar_dashboard.services import assets
 

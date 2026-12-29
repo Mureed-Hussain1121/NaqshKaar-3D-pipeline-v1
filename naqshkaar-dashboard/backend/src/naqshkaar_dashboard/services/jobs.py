@@ -31,6 +31,7 @@ from naqshkaar_dashboard.models import (
     GenerationEngine,
     GenerationJob,
     JobInput,
+    ProductEdit,
     ProductPicture,
     Worker,
 )
@@ -110,6 +111,9 @@ def product_for_a_model(db: Session, product_id: int, piece: str | None = None) 
     product = get_product(db, product_id, piece)
     if product is None:
         raise JobError(f"This set has no piece “{piece}”" if piece else f"No product with id {product_id}", 404)
+    in_the_bin = select(ProductEdit.deleted_at).where(ProductEdit.product_id == product_id).execution_options(include_deleted=True)
+    if db.scalar(in_the_bin) is not None:
+        raise JobError("This product is in the bin", 409)
     if not product["is_active"]:
         raise JobError("This product is no longer listed by the store (inactive)", 409)
     return product
@@ -191,7 +195,7 @@ def _further_cutouts(db: Session, storage: Storage, picture: ProductPicture) -> 
         select(ProductPicture)
         .where(ProductPicture.product_id == picture.product_id, ProductPicture.id != picture.id,
                ProductPicture.piece.is_not_distinct_from(picture.piece),
-               ProductPicture.cutout_path.is_not(None))
+               ProductPicture.cutout_path.is_not(None), ProductPicture.mark.is_distinct_from("not_this"))
         .order_by(ProductPicture.score.desc().nulls_last(), ProductPicture.position)
     ).all()  # fmt: skip
     asked = questions.of(db, list(rows))

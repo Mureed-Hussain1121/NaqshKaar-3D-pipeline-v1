@@ -77,7 +77,7 @@ export default function AppView({ productId, title }: { productId: number; title
           <Text size="xs" ta="center" mt={4}>The picture</Text>
         </div>
         <div>
-          {v.asset_id ? <LazyModelStage url={`/api/assets/${v.asset_id}/web-file?v=${v.published_at ?? "new"}`} showBox={false} height={300} label="The model as the app shows it" /> : <div className="photo"><Text p="md" size="sm" c="dimmed">No approved model.</Text></div>}
+          {v.asset_id ? <LazyModelStage url={`/api/assets/${v.asset_id}/web-file?v=${v.model_version ?? "new"}`} showBox={false} height={300} label="The model as the app shows it" /> : <div className="photo"><Text p="md" size="sm" c="dimmed">No approved model.</Text></div>}
           <Text size="xs" ta="center" mt={4}>The model, in the app's light</Text>
         </div>
       </div>

@@ -25,7 +25,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC
 from decimal import Decimal
@@ -36,7 +38,7 @@ from typing import Any
 import httpx
 import jsonschema
 import yaml
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from naqshkaar_dashboard import images, parts, scraper
@@ -141,6 +143,12 @@ def is_hidden(db: Session, product_id: int) -> bool:
         .order_by(Publication.id.desc())
         .limit(1)
     ) == "hide"
+
+
+def version_of_the_file(db: Session, asset_id: str | None) -> str | None:
+    """Changes whenever the app's file of this model does: a page that adds it to the address never shows an old one."""
+    asset = db.get(Asset, uuid.UUID(asset_id)) if asset_id else None
+    return (file_sha256(asset) or "")[:12] or None if asset is not None else None
 
 
 def file_sha256(asset: Asset) -> str | None:
@@ -305,12 +313,18 @@ def product_photo(db: Session, product_id: int) -> tuple[ProductPicture | None, 
     if person is not None and not person.ai_mark:
         return person, person.source_url, None
     c = scraper.product_images.c
-    listed = db.execute(select(scraper.product_images).where(c.product_id == product_id).order_by(c.position)).all()
+    refused = set(db.scalars(
+        select(ProductPicture.source_url)
+        .where(ProductPicture.product_id == product_id, or_(ProductPicture.mark == "not_this", ProductPicture.deleted_at.is_not(None)))
+        .execution_options(include_deleted=True)
+    ))  # fmt: skip
+    on_page = db.execute(select(scraper.product_images).where(c.product_id == product_id).order_by(c.position)).all()
+    listed = [i for i in on_page if i.source_url not in refused]
     brought = next((p for p in _pictures(db, product_id) if p.origin == "upload" and p.piece is None and p.stored_path and not p.ai_mark
                     and p.mark != "not_this"), None)  # fmt: skip
     if not listed and brought is not None:
         return brought, brought.source_url, None
-    if not any(i.is_primary for i in listed):
+    if not any(i.is_primary for i in on_page):
         return person, person.source_url if person else None, None if person else "No main picture for the thumbnail."
     ours = {p.source_url: p for p in _pictures(db, product_id)}
     real = [i for i in listed if not i.ai_mark
@@ -461,11 +475,29 @@ def files_in(row: dict[str, Any] | None) -> set[str]:
     return {p for p in paths if p}
 
 
+@contextmanager
+def _one_at_a_time(db: Session) -> Iterator[None]:
+    """One change of Supabase at a time, in the whole dashboard. A change that is uploading has files that no row uses yet:
+    to the clean-up of another change they would look left behind. The lock is on a connection of its own, because a
+    change commits several times."""
+    with db.get_bind().connect() as own:
+        own.execute(text("SELECT pg_advisory_lock(726004)"))
+        try:
+            yield
+        finally:
+            own.execute(text("SELECT pg_advisory_unlock(726004)"))
+
+
 def write(db: Session, supabase: Supabase, change: Change, *, by: str, dry_run: bool = False) -> Result:
     """Do it: clean up after an earlier try, upload, write the row, take the old files away. Or only say it."""
-    result = Result(change.product_id, "dry_run", change.message, change.values, change.model_path, change.thumbnail_path)
     if dry_run:
-        return result
+        return Result(change.product_id, "dry_run", change.message, change.values, change.model_path, change.thumbnail_path)
+    with _one_at_a_time(db):
+        return _write(db, supabase, change, by)
+
+
+def _write(db: Session, supabase: Supabase, change: Change, by: str) -> Result:
+    result = Result(change.product_id, "dry_run", change.message, change.values, change.model_path, change.thumbnail_path)
     record = Publication(
         product_id=change.product_id, action=change.action, status="failed", error="It did not finish",
         asset_id=change.asset_id, supabase_id=change.row_id, model_path=change.model_path, model_sha256=change.model_sha256,
@@ -581,6 +613,8 @@ def publish_product(
     if reasons and not rehearsal:
         return Result(product_id, "skipped", " ".join(reasons))
     assert asset is not None
+    if not dry_run and is_hidden(db, product_id):
+        return Result(product_id, "skipped", "It is hidden from the app. Show it again first, then publish the newer version.")
     ours = our_publication(db, product_id)
     row, files, photo_url = _row_and_files(db, storage, image_client, product, asset, ours, again)
     model_path, thumbnail_path = row["model_path"], row["thumbnail_path"]
@@ -628,7 +662,7 @@ def publish_product(
         return Result(product_id, "skipped",
                       "Supabase already has a row for this product that this dashboard did not create "
                       "(probably entered by hand). It was not overwritten.", row)  # fmt: skip
-    if existing and not again and ours is not None and is_current(ours, asset) and not differences(ours.payload, row) and not is_hidden(db, product_id):
+    if existing and not again and ours is not None and is_current(ours, asset) and not differences(ours.payload, row):
         return Result(product_id, "skipped", "Already published, and nothing has changed.", row, model_path, thumbnail_path)
 
     note = " The app will show it as a box." if as_a_box else ""

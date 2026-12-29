@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changesOf, EMPTY, type Draft } from "./ProductForm";
+import { changesOf, EMPTY, keepTyped, type Draft } from "./ProductForm";
 
 const before: Draft = {
   ...EMPTY, title: "Oak bed", retailer: "habitt", category: "bed", price: "120000", price_date: "2026-12-01", width: "188", depth: "213", height: "110",
@@ -34,5 +34,18 @@ describe("what the server is asked to change", () => {
     const pieces = structuredClone(before.components);
     pieces[0].quantity = 2;
     expect(changesOf(before, now({ components: pieces }), false)).toEqual({ components: pieces });
+  });
+});
+
+describe("somebody else changed the product meanwhile", () => {
+  const fresh = now({ color: "Oak", price: "99000" });
+  it("keeps what was typed and takes everything else over", () => {
+    expect(keepTyped(before, now({ description: "Mine", title: "Mine too" }), fresh)).toEqual({ ...fresh, description: "Mine", title: "Mine too" });
+  });
+  it("keeps the typed value of a field both changed", () => {
+    expect(keepTyped(before, now({ price: "80000" }), fresh).price).toBe("80000");
+  });
+  it("is simply the new product when nothing was typed", () => {
+    expect(keepTyped(before, now({}), fresh)).toEqual(fresh);
   });
 });

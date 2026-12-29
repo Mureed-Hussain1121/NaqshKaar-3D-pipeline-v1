@@ -238,6 +238,8 @@ def save(db: Session, product_id: int, changes: dict[str, Any], by: str, *, vers
             for column in FIELDS[field]:
                 setattr(edit, column, None)
             about.pop(field)
+            if field == "components":
+                _pieces_as_the_store_says(db, product, store, edit, about, before, after)
     direct: dict[str, Any] = {}
     for field, value in changes.items():
         if field in ("price_date", "retailer"):
@@ -290,6 +292,24 @@ def _follow_the_pieces(db: Session, product: RowMapping, sent: list[dict[str, An
     models.renamed(db, product["id"], product["components"], written, moves)
 
 
+def _pieces_as_the_store_says(db: Session, product: RowMapping, store: RowMapping, edit: ProductEdit, about: dict[str, Any],
+                              before: dict[str, Any], after: dict[str, Any]) -> None:  # fmt: skip
+    """Back to the store's list: pictures and models go back to the store's names, and the product's size is that of the
+    store's main piece again."""
+    from naqshkaar_dashboard.services import pieces as models
+
+    models.renamed(db, product["id"], product["components"], store["components"], models.back_to(product["components"], store["components"]))
+    values = _size_of_the_main_piece(store["components"] or [], product)
+    if not values or "size" not in about:
+        return
+    before["size"], after["size"] = _store_value(product, "size"), history.plain(list(values.values()))
+    if all(values[k] == store[k] for k in SIZE):  # it was only the pieces that gave it another size
+        values = dict.fromkeys(SIZE)
+        about.pop("size")
+    for column, v in values.items():
+        setattr(edit, column, v)
+
+
 def _size_of_the_main_piece(components: list[dict[str, Any]], product: RowMapping) -> dict[str, Decimal]:
     """The product's own size is that of its largest piece (contract/catalogue-product/v1). Empty: it is that already, or
     no piece has a size."""
@@ -331,6 +351,8 @@ def accept_reason(db: Session, product_id: int, reason: str, by: str, *, version
     product = _seen(db, product_id)
     if reason not in (product["review_reasons"] or []):
         raise JobError("This question is settled already", 409)
+    if reason.startswith("change_held"):
+        raise JobError("Decide on the Stores page whether the store is right: the scraper must know it too", 409)
     if reason.startswith(("dimension", "multiple_dimension", "set_parts_missing", "dimensions_missing")):
         raise JobError("Set the size itself: then it is known who says so", 409)
     edit = _edit_row(db, product_id, version)
@@ -398,6 +420,8 @@ def add(db: Session, data: dict[str, Any], by: str) -> int:
     price, seen = _price(data.get("price")), _day(data.get("price_date"))
     url = link(data.get("product_url"))
     parts = pieces(db, data["components"]) if data.get("components") else None
+    if parts:
+        size.update(_size_of_the_main_piece(parts, {**dict.fromkeys(SIZE), **size}))
     label = _text("variant_label", data.get("variant_label"), 120)
     name = f"own-{secrets.token_hex(6)}"
     values = dict(
@@ -431,17 +455,30 @@ def copy(db: Session, product_id: int, data: dict[str, Any], by: str) -> int:
         line = f"own:line-{secrets.token_hex(6)}"
         if is_own(source):
             db.execute(update(scraper.products).where(scraper.products.c.id == product_id).values(line_id=line))
+    components = _main_piece_with_size(source["components"], size) if data.get("size") else source["components"]
     new = add(db, {
         "title": data.get("title") or source["title"], "retailer": source["retailer"], "category": data.get("category") or slug,
         "size": size, "price": data.get("price") or source["price"],
         "price_date": data.get("price_date") or (source["price_checked_at"].date().isoformat() if source["price_checked_at"] else None),
         "color": data.get("color") or (label if data.get("color") is None else ""), "material": data.get("material") or source["material"] or "",
         "description": source["description"] or "", "product_url": data.get("product_url") or source["product_url"] or "",
-        "in_stock": data.get("in_stock", source["in_stock"] is not False), "components": source["components"],
+        "in_stock": data.get("in_stock", source["in_stock"] is not False), "components": components,
         "variant_label": label, "line_id": line,
     }, by)  # fmt: skip
     history.note(db, by, "product_copied", product_id=product_id, title=source["title"], after={"product_id": new, "label": label})
     return new
+
+
+def _main_piece_with_size(components: Any, size: dict[str, Any]) -> Any:
+    """The same set in another size: its main piece has the size that was typed."""
+    from naqshkaar_dashboard import parts
+
+    place = parts.main_place(components)
+    if place is None:
+        return components
+    typed = _size(size)
+    own = {name: str(typed[column]) for name, column in zip(("width", "depth", "height"), SIZE, strict=True)}
+    return [{**part, **own} if n == place else part for n, part in enumerate(components)]
 
 
 def working_list(db: Session, product_ids: list[int], on: bool, by: str) -> int:

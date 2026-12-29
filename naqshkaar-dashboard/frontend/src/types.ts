@@ -289,6 +289,7 @@ export interface AppView extends PublishItem {
   message: string;
   picture_url: string | null;
   buy_link: { shown: boolean; why: string };
+  model_version: string | null; // changes with the app's file: part of its address, so no old one is shown
 }
 
 export type Quality = "fast" | "normal" | "best";

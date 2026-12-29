@@ -20,6 +20,12 @@ export const EMPTY: Draft = {
   color: "", material: "", description: "", product_url: "", components: [],
 };
 
+/** Somebody changed the product while this person was typing: the new values, with what was typed kept on top. */
+export function keepTyped(old: Draft, typed: Draft, fresh: Draft): Draft {
+  const mine = (Object.keys(typed) as (keyof Draft)[]).filter((key) => JSON.stringify(typed[key]) !== JSON.stringify(old[key]));
+  return { ...fresh, ...Object.fromEntries(mine.map((key) => [key, typed[key]])) };
+}
+
 /** What the server is asked to change: only the fields that differ. */
 export function changesOf(before: Draft, now: Draft, own: boolean): Record<string, unknown> {
   const out: Record<string, unknown> = {};

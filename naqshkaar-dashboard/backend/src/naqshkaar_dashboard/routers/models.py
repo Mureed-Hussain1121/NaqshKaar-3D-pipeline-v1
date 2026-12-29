@@ -170,6 +170,7 @@ def app_view(
         **standing, "row": would.row, "message": would.message, "live_row": ours.payload if ours else None,
         "picture_url": f"/api/pictures/{photo.id}/original" if photo is not None and photo.stored_path else url,
         "buy_link": edits.buy_link(db, get_product(db, product_id)),
+        "model_version": publish.version_of_the_file(db, standing["asset_id"]),
     }  # fmt: skip
 
 

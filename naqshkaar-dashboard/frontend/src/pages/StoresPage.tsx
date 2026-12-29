@@ -261,7 +261,7 @@ function Doctor({ folder }: { folder: string }) {
     <Paper withBorder p="md">
       <Group justify="space-between">
         <div style={{ minWidth: 0, flex: "1 1 260px" }}><Text fw={600}>Is everything ready for a run?</Text>
-          <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>The scraper is in {folder}. <Anchor component={Link} to="/settings" size="xs">Change</Anchor></Text></div>
+          <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>The scraper is in {folder}. <Anchor component={Link} to="/settings?tab=stores" size="xs">Change</Anchor></Text></div>
         <Button size="xs" variant="default" loading={look.isFetching} onClick={() => void look.refetch()}>Check</Button>
       </Group>
       {look.error && <Alert color="red" mt="sm" p="xs">{(look.error as Error).message}</Alert>}

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from naqshkaar_dashboard import machine, scraper, webmodel
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import Asset, JobInput, ProductPicture
-from naqshkaar_dashboard.services import history, jobs, options, tasks
+from naqshkaar_dashboard.services import dress, history, jobs, options, tasks
 from naqshkaar_dashboard.services.jobs import JobError, now_utc
 from naqshkaar_dashboard.storage import Storage
 
@@ -57,6 +57,9 @@ def _needed(db: Session) -> set[str]:
                    ProductPicture.cutout_path, ProductPicture.mask_path, JobInput.stored_path):  # fmt: skip
         used |= {p for p in db.scalars(select(column).execution_options(**everything)) if p}
     used |= {f"assets/{i}.photo.webp" for i in db.scalars(select(Asset.id).execution_options(**everything))}
+    # a dressed bed needs its file without the bedding too: to change the bedding, or take it off
+    dressed = select(Asset).where(Asset.bedding.is_not(None)).execution_options(**everything)
+    used |= {dress.bare_path(asset) for asset in db.scalars(dressed)}
     return used
 
 

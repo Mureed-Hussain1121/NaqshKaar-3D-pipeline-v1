@@ -423,7 +423,7 @@ def after_checks(engine: Engine, storage: Storage) -> int:
 def cut_best(db: Session, storage: Storage, remover: cutout.Remover, product_id: int, wanted: int | None = None) -> int:
     """Cut out the best few pictures, whichever is asked for now and the chosen one. The server goes on to the next
     picture by itself, so that one must be ready; one that only a person may allow can wait. Returns how many were made."""
-    rows = [p for p in pictures.all_of(db, product_id) if p.listed and p.stored_path and not p.error]
+    rows = [p for p in pictures.all_of(db, product_id) if p.piece is None and p.listed and p.stored_path and not p.error]
     asked = questions.of(db, rows)
     free = [p for p in rows if not questions.open_ones(asked[p.id])] or rows[:1]
     todo = free[: get_settings().cutouts_per_product] + [p for p in rows if p.id == wanted or p.chosen]

@@ -144,6 +144,8 @@ def test_whatever_step_breaks_the_app_keeps_a_whole_version_and_the_next_try_cle
         do(client, A, one, "delete", name="Billy Sofa")
     else:
         assert len(supa.rows) == 1
+        if action == "hide":
+            do(client, A, one, "show")  # what a person hid stays hidden until somebody shows it
         do(client, A, one, "again")  # the next change takes away what the broken ones left
     assert set(supa.files) == used(supa)
 

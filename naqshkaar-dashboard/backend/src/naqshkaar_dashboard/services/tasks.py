@@ -60,6 +60,8 @@ class Run:
         self.engine, self.storage, self.id = engine, storage, task.id
         self.kind, self.params, self.by = task.kind, dict(task.params or {}), task.created_by or "dashboard"
         self._finished = set(task.finished_items or [])
+        self._failed: set[str] = set()
+        self.started_at = task.started_at or now_utc()  # the first time, also after a restart
         self._sleep = sleep
         self.problems: list[str] = []
         self.result: dict[str, Any] = {}  # what the page may want to know: {"job_id": ...}
@@ -67,6 +69,11 @@ class Run:
     def left(self, items: Iterable[Any]) -> list[Any]:
         """The items that are not finished yet (a task that goes on after a restart)."""
         return [i for i in items if str(i) not in self._finished]
+
+    @property
+    def at(self) -> int:
+        """How many items were gone through, well or badly."""
+        return len(self._finished | self._failed)
 
     def was_done(self, item: Any) -> bool:
         return str(item) in self._finished
@@ -90,17 +97,22 @@ class Run:
 
     @contextmanager
     def item(self, key: Any) -> Iterator[Session]:
-        """One item: its work and the note that it is finished are saved together, or neither is."""
+        """One item: its work and the note that it is finished are saved together, or neither is. One that went wrong is
+        not finished: "Try again" does it again."""
         with session_scope(self.engine) as db:
             yield db
+            if str(key) in self._failed:
+                return
             db.flush()
             db.execute(
                 text("UPDATE studio.tasks SET finished_items = finished_items || to_jsonb(CAST(:key AS text)), "
                      "heartbeat_at = now() WHERE id = :id"), {"key": str(key), "id": self.id})  # fmt: skip
         self._finished.add(str(key))
 
-    def went_wrong(self, line: str) -> None:
+    def went_wrong(self, line: str, item: Any = None) -> None:
         """One item failed; the others go on. Shown when the task ends."""
+        if item is not None:
+            self._failed.add(str(item))
         if line not in self.problems:
             self.problems.append(line[:500])
 
@@ -157,6 +169,7 @@ def again(db: Session, task: Task, by: str | None) -> Task:
             raise JobError("The same work is waiting or running already", 409)
     task.status, task.cancel_requested, task.error, task.finished_at = "queued", False, None, None
     task.message, task.created_by, task.result = "Waiting for its turn", by or task.created_by, {}
+    task.params = {**(task.params or {}), "attempt": int((task.params or {}).get("attempt") or 0) + 1}
     return task
 
 
