@@ -98,7 +98,19 @@ export interface PhotoMatch {
   pictures: 2 | 3;
 }
 
+export interface Bedding { colour: string; pillows: number; add_mattress: boolean; by?: string; at?: string }
+
+export interface BeddingWish extends Pick<Bedding, "colour" | "pillows" | "add_mattress"> { mattress: MattressEdges | null }
+
+export interface MattressEdges { left: number; right: number; back: number; front: number; top: number }
+
+export interface BeddingInfo extends Bedding {
+  on: boolean; mattress: MattressEdges; by_hand: boolean; problem: string | null; has_pillows: boolean;
+  colours: Record<string, string>; size_m: { width: number; depth: number; height: number }; bare_url: string;
+}
+
 export interface Asset {
+  bedding: Bedding | null; // on a bed, in the app's file only
   id: string;
   product_id: number;
   piece: string | null; // of a set; null: the product itself

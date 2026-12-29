@@ -1,7 +1,7 @@
 // The one place that talks to the backend. Same origin, so the HttpOnly session cookie goes along by
 // itself; every change also sends X-Dashboard: 1, which the backend demands (CSRF protection).
 import type {
-  AppView, Asset, BinItem, Category, Corner, DashboardSettings, Edits, Engine, Filters, FlowOverview, HealthItem, HistoryItem,
+  AppView, Asset, BeddingInfo, BeddingWish, BinItem, Category, Corner, DashboardSettings, Edits, Engine, Filters, FlowOverview, HealthItem, HistoryItem,
   HomeData, Job, Key, LiveAction, Made, Page, Picture, ProductDetail, ProductSummary, PublishOverview, PublishResult, Quality,
   ReviewList, SetAnswer, SplitView, Stats, StorageUse, Task, TheSet, Worker,
 } from "./types";
@@ -190,6 +190,17 @@ export const api = {
   remakeLight: (assetIds?: string[]) =>
     request<{ task: Task | null }>("POST", "/api/assets/remake-light", assetIds ? { asset_ids: assetIds } : {}),
   checkAgain: (id: string) => request<Asset>("POST", `/api/assets/${id}/check-again`),
+
+  bedding: (id: string) => request<BeddingInfo>("GET", `/api/assets/${id}/bedding`),
+  setBedding: (id: string, wish: BeddingWish | null) => request<Asset>("PUT", `/api/assets/${id}/bedding`, wish ?? undefined),
+  /** The bedding alone, as an address the 3D view can open. The caller lets it go (`URL.revokeObjectURL`). */
+  beddingPreview: async (id: string, wish: BeddingWish, signal: AbortSignal): Promise<string> => {
+    const response = await fetch(`/api/assets/${id}/bedding/preview`, {
+      method: "POST", credentials: "same-origin", signal, headers: { "Content-Type": "application/json", "X-Dashboard": "1" }, body: JSON.stringify(wish),
+    });
+    if (!response.ok) throw new ApiError(response.status, describe(safeJson(await response.text())) ?? "It did not work");
+    return URL.createObjectURL(await response.blob());
+  },
 
   flow: (all: boolean) => request<FlowOverview>("GET", `/api/flow${query({ all })}`),
   reviewList: (all: boolean) => request<ReviewList>("GET", `/api/review${query({ all })}`),

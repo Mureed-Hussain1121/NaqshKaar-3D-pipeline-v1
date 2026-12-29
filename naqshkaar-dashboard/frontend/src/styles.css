@@ -75,6 +75,8 @@ kbd { font: 600 11px ui-monospace, monospace; border: 1px solid var(--mantine-co
 .split-cell { position: absolute; display: grid; place-items: center; z-index: 2; pointer-events: none; }
 .split-cell[data-off="true"] { background: rgba(120, 120, 120, .45); }
 .split-letter { font: 700 14px system-ui; color: #fff; background: rgba(30, 30, 30, .8); border-radius: 99px; width: 26px; height: 26px; display: grid; place-items: center; }
+.swatch { width: 30px; height: 30px; border-radius: 99px; border: 1px solid var(--mantine-color-gray-5); cursor: pointer; padding: 0; }
+.swatch[aria-pressed="true"] { outline: 2px solid var(--mantine-primary-color-filled); outline-offset: 2px; }
 .piece-label { font: 600 12px system-ui; color: #3b2f24; background: rgba(255, 255, 255, .92); padding: 2px 8px; border-radius: 8px; white-space: nowrap; }
 .drop { border: 2px dashed var(--mantine-color-default-border); border-radius: var(--mantine-radius-md); padding: var(--mantine-spacing-md); text-align: center; }
 .drop[data-over="true"] { border-color: var(--mantine-primary-color-filled); background: var(--mantine-primary-color-light); }

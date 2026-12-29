@@ -8,6 +8,7 @@ import * as THREE from "three";
 import dracoWasm from "three/examples/jsm/libs/draco/gltf/draco_decoder.wasm?url";
 import dracoGlue from "three/examples/jsm/libs/draco/gltf/draco_wasm_wrapper.js?raw";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
 import { lightScene, makeGroundShadow, tameMaterials } from "../appLighting";
 import { IconAlertTriangle } from "../icons";
@@ -67,6 +68,17 @@ function Model({ url, fitTo, undo, onExtents }: {
   );
 }
 
+/** Not cached: a new one comes with every move of a slider. The old one stays until the new one is there. */
+function Overlay({ url }: { url: string }) {
+  const [shown, setShown] = useState<THREE.Object3D | null>(null);
+  useEffect(() => {
+    let gone = false;
+    new GLTFLoader().loadAsync(url).then(({ scene }) => { if (!gone) { tameMaterials(scene); setShown(scene); } }, () => undefined);
+    return () => { gone = true; };
+  }, [url]);
+  return shown && <primitive object={shown} />;
+}
+
 function AppLight() {
   const { gl, scene } = useThree();
   useEffect(() => lightScene(scene, gl), [gl, scene]);
@@ -116,6 +128,8 @@ export interface StageProps {
   height?: number | string;
   onExtents?: (size: THREE.Vector3) => void;
   label?: string;
+  /** Another file laid over the model as it stands: the bedding while a person chooses it. */
+  overlay?: string | null;
   /** Degrees, as photo_match.py gives them: seen from where the photo was taken. */
   from?: { azimuth: number; elevation: number; fov: number } | null;
 }
@@ -167,7 +181,7 @@ export function SetStage({ placed, height }: { placed: PlacedPiece[]; height?: n
 }
 
 /** The picture itself: the model, its light, its shadow and the size box. */
-export function ModelStage({ url, target, fit = false, undo = null, showBox = true, height, onExtents = ignore, label, from = null }: StageProps) {
+export function ModelStage({ url, target, fit = false, undo = null, showBox = true, height, onExtents = ignore, label, overlay = null, from = null }: StageProps) {
   const m = complete(target) ? { width: target.width / 100, depth: target.depth / 100, height: target.height / 100 } : null;
   return (
     <ViewerBoundary key={url}>
@@ -181,6 +195,7 @@ export function ModelStage({ url, target, fit = false, undo = null, showBox = tr
               {m && showBox && <RealSizeBox w={m.width} d={m.depth} h={m.height} />}
             </Bounds>
           </Suspense>
+          <Suspense fallback={null}>{overlay && <Overlay url={overlay} />}</Suspense>
           <Grid args={[10, 10]} position={[0, -0.002, 0]} cellSize={0.1} sectionSize={1} fadeDistance={12} infiniteGrid cellColor="#c9c2b8" sectionColor="#a39b90" />
           <OrbitControls makeDefault />
         </Canvas>

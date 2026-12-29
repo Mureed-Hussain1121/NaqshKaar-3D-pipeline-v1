@@ -337,6 +337,7 @@ class Asset(Base):
     front_confirmed_by: Mapped[str | None] = mapped_column(Text)  # its size cannot tell front from back
     photo_match: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # photo_match.py: view, overlap, colours
     paint: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # a colour correction a person accepted
+    bedding: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))  # on a bed's app file (services/dress.py)
     # {by, at, notes, exactly_this_product}: the notes a person saw when approving it anyway
     approved_with: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     reviewed_by: Mapped[str | None] = mapped_column(Text)

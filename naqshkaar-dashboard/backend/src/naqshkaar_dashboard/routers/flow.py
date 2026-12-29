@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from naqshkaar_dashboard import cutout, flat, segment, serializers
+from naqshkaar_dashboard import cutout, flat, machine, segment, serializers
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import get_db, get_engine
 from naqshkaar_dashboard.deps import require_admin, storage_dep
@@ -21,6 +21,7 @@ from naqshkaar_dashboard.models import MAX_CANDIDATES, ApiKey, Asset, ProductPic
 from naqshkaar_dashboard.services import (
     assets,
     catalogue,
+    dress,
     flow,
     history,
     jobs,
@@ -258,6 +259,60 @@ def regenerate(
     return made.as_json()
 
 
+# ------------------------------------------------------------------------------ a made bed
+
+
+class Bedding(BaseModel):
+    colour: str = Field(default="white", max_length=20)
+    pillows: int = Field(default=2, ge=0, le=4)
+    add_mattress: bool = False
+    mattress: dict[str, float] | None = None  # left, right, back, front, top; None: found by itself
+
+
+def _bed(db: Session, asset_id: uuid.UUID) -> Asset:
+    asset = db.get(Asset, asset_id)
+    if asset is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such model")
+    return asset
+
+
+@router.get("/assets/{asset_id}/bedding")
+def bedding(asset_id: uuid.UUID, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)):
+    try:
+        return dress.info(db, storage, _bed(db, asset_id))
+    except jobs.JobError as exc:
+        raise _refuse(exc) from exc
+
+
+@router.post("/assets/{asset_id}/bedding/preview")
+def bedding_preview(asset_id: uuid.UUID, body: Bedding, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)):
+    """The bedding alone, as a GLB. Nothing is kept."""
+    try:
+        look = dress.look_of(body.colour, body.pillows, body.add_mattress)
+        data = dress.preview(db, storage, _bed(db, asset_id), look, body.mattress)
+    except jobs.JobError as exc:
+        raise _refuse(exc) from exc
+    return Response(data, media_type="model/gltf-binary", headers={"Cache-Control": "no-store"})
+
+
+@router.put("/assets/{asset_id}/bedding")
+def set_bedding(asset_id: uuid.UUID, body: Bedding | None = None, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep),
+                key: ApiKey = Depends(require_admin)):  # fmt: skip
+    """Into the app's file, or (no body) out of it."""
+    asset = _bed(db, asset_id)
+    try:
+        look = dress.look_of(body.colour, body.pillows, body.add_mattress) if body else None
+        with machine.HEAVY:
+            dress.save(db, storage, asset, look, body.mattress if body else None, key.name)
+        history.note(db, key.name, "model_dressed", product_id=asset.product_id, ref=asset.id,
+                     after={"colour": body.colour, "pillows": body.pillows, "add_mattress": body.add_mattress} if body else None)  # fmt: skip
+    except jobs.JobError as exc:
+        db.rollback()
+        raise _refuse(exc) from exc
+    db.commit()
+    return serializers.asset(asset)
+
+
 @router.get("/review")
 def to_review(all_products: bool = Query(default=False, alias="all"), db: Session = Depends(get_db)):
     """Everything the Review page needs, in one answer: products whose next step is a person's look at a model or a
@@ -340,9 +395,10 @@ def photo_picture(asset_id: uuid.UUID, db: Session = Depends(get_db), storage: S
 
 
 @router.get("/assets/{asset_id}/web-file")
-def web_file(asset_id: uuid.UUID, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)):
-    """The light file: exactly what the app will load."""
+def web_file(asset_id: uuid.UUID, bare: bool = False, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)):
+    """The light file: exactly what the app will load. `bare`: without the bedding a person put on it."""
     asset = db.get(Asset, asset_id)
     if asset is None or asset.deleted_at is not None or not asset.web_path or not storage.exists(asset.web_path):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "There is no light file for this model")
-    return FileResponse(storage.path(asset.web_path), media_type="model/gltf-binary", filename=f"{asset.id}.glb")
+    path = dress.bare_path(asset) if bare and storage.exists(dress.bare_path(asset)) else asset.web_path
+    return FileResponse(storage.path(path), media_type="model/gltf-binary", filename=f"{asset.id}.glb")

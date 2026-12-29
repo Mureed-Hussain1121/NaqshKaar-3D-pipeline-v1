@@ -9,6 +9,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 
 import { api } from "../api";
 import CutoutEditor from "../components/CutoutEditor";
+import DressBed from "../components/DressBed";
 import { LazyModelStage, LazySetStage } from "../components/LazyModelViewer";
 import PhotoComparison from "../components/PhotoComparison";
 import { ASSET_STATUS, explainReason, formatBytes, formatPrice, formatSize, sizedImage, small } from "../format";
@@ -113,6 +114,7 @@ export default function ReviewPage() {
   const [note, setNote] = useState("");
   const [editing, setEditing] = useState(false);
   const [help, setHelp] = useState(false);
+  const [dressing, setDressing] = useState<{ base: string; overlay: string | null } | null>(null); // bedding being chosen
   const heading = useRef<HTMLHeadingElement>(null);
 
   const index = items.findIndex((i) => idOf(i) === currentId);
@@ -364,7 +366,7 @@ export default function ReviewPage() {
               ))}
             </div>
           ) : (
-            <LazyModelStage url={url} target={asset.target_dimensions_cm} showBox={box && !asPhoto} height={440} from={asPhoto ? asset.photo_match : null} />
+            <LazyModelStage url={dressing?.base ?? url} overlay={dressing?.overlay} target={asset.target_dimensions_cm} showBox={box && !asPhoto} height={440} from={asPhoto ? asset.photo_match : null} />
           )}
           {asset?.photo_match && !compare && (
             <Checkbox size="xs" label="See it from the photo's angle" checked={asPhoto} onChange={(e) => setAsPhoto(e.currentTarget.checked)} />
@@ -424,6 +426,9 @@ export default function ReviewPage() {
                 <Button variant="default" component="a" href={asset.file_url} download leftSection={<IconDownload size={16} aria-hidden />}>GLB</Button>
                 <Button variant="subtle" color="red" leftSection={<IconTrash size={16} aria-hidden />} disabled={act.isPending} onClick={() => act.mutate({ run: () => api.toBin("model", asset.id), done: "In the bin for 30 days", leave: item.candidates.length < 2 })}>Delete</Button>
               </Group>
+              {/^bed_(single|double|king|bunk)$/.test(p.category?.slug ?? "") && !checking && asset.web_is_current && !asset.shown_as_a_box && !compare && (
+                <DressBed key={asset.id} asset={asset} onPreview={setDressing} />
+              )}
               {asset.approved_with && <Text size="xs" c="dimmed">Approved by {asset.approved_with.by} with {asset.approved_with.notes.length} note(s).</Text>}
             </>
           )}

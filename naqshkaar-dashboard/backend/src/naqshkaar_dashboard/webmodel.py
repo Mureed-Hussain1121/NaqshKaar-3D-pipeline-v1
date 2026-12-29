@@ -59,6 +59,14 @@ def decode(data: bytes) -> bytes:
     return _run("decode", data)[0]
 
 
+def dress(light: bytes, bedding: bytes) -> tuple[bytes, dict[str, Any]]:
+    """The app's file with the bedding in it, as nodes of its own. The model's own shape and pictures are not made anew."""
+    with tempfile.TemporaryDirectory(prefix="bedding-") as folder:
+        extra = Path(folder) / "bedding.glb"
+        extra.write_bytes(bedding)
+        return _run("dress", light, "--with", extra)
+
+
 def _run(mode: str, data: bytes, *options: object) -> tuple[bytes, dict[str, Any]]:
     tool: Path = get_settings().webmodel_dir / "web.mjs"
     node = shutil.which("node")

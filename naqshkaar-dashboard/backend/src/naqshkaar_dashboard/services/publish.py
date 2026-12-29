@@ -43,7 +43,12 @@ from naqshkaar_dashboard import images, parts, scraper
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import Asset, ProductEdit, ProductPicture, Publication
 from naqshkaar_dashboard.services import app_check, history, pictures
-from naqshkaar_dashboard.services.assets import _dims_changed, light_is_current, may_stand_backwards
+from naqshkaar_dashboard.services.assets import (
+    _dims_changed,
+    light_is_current,
+    may_stand_backwards,
+    shown_as_a_box,
+)
 from naqshkaar_dashboard.services.jobs import JobError, category_slug, get_product, now_utc
 from naqshkaar_dashboard.storage import Storage
 from naqshkaar_dashboard.supabase import Supabase, SupabaseError
@@ -633,10 +638,6 @@ def publish_product(
         thumbnail_path,
     )  # fmt: skip
     return write(db, supabase, change, by=by, dry_run=dry_run)
-
-
-def shown_as_a_box(asset: Asset) -> bool:
-    return bool(asset.distortion and round(asset.distortion, 6) > get_settings().distortion_fail)
 
 
 def _belongs_to_another(db: Session, row: dict[str, Any], product_id: int) -> bool:

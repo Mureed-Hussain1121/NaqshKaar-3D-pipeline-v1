@@ -6,7 +6,6 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import (
     Asset,
     GenerationEngine,
@@ -139,7 +138,8 @@ def asset(a: Asset) -> dict[str, Any]:
         "front_confirmed_by": a.front_confirmed_by,
         "notes": assets.notes(a),  # what "Approve anyway?" shows
         "approved_with": a.approved_with,
-        "shown_as_a_box": bool(a.distortion and round(a.distortion, 6) > get_settings().distortion_fail),
+        "shown_as_a_box": assets.shown_as_a_box(a),
+        "bedding": a.bedding and {k: a.bedding[k] for k in ("colour", "pillows", "add_mattress", "by", "at")},
         "reject_reason": a.reject_reason,
         "uploaded_by": a.uploaded_by,
         "fitted": bool(a.fit_path),

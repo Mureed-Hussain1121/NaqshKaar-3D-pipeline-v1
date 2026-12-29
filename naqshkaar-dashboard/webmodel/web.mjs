@@ -1,6 +1,7 @@
 // The light file the app loads, from a fitted master GLB.
 //
 //   node web.mjs web    IN OUT [--triangles 90000] [--texture 2048] [--surface 1024] [--quality 98] [--uvbits 12]
+//   node web.mjs dress  IN OUT --with BEDDING    the light file with bedding in it, as nodes of its own
 //   node web.mjs decode IN OUT       the same model without compression, so Python can measure it
 //
 // The light file says which version of this tool made it (`asset.extras`, the version of package.json): a file of an
@@ -17,7 +18,7 @@ import { pathToFileURL } from 'node:url';
 
 import { Logger, NodeIO, getBounds } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, EXTTextureWebP, KHRDracoMeshCompression, KHRMeshQuantization } from '@gltf-transform/extensions';
-import { dedup, dequantize, flatten, listTextureSlots, prune, simplify, transformMesh, weld } from '@gltf-transform/functions';
+import { dedup, dequantize, flatten, listTextureSlots, mergeDocuments, prune, simplify, transformMesh, unpartition, weld } from '@gltf-transform/functions';
 import draco3d from 'draco3dgltf';
 import { MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
@@ -89,6 +90,11 @@ async function makeLight(doc, { triangles, texture, surface, quality, uvbits }) 
   await doc.transform(prune());
   const about = doc.getRoot().getAsset();
   about.extras = { ...about.extras, naqshkaar_light: VERSION };
+  compress(doc, uvbits);
+  return detail;
+}
+
+function compress(doc, uvbits) {
   doc.createExtension(EXTTextureWebP).setRequired(true);
   doc.createExtension(KHRDracoMeshCompression).setRequired(true).setEncoderOptions({
     method: KHRDracoMeshCompression.EncoderMethod.EDGEBREAKER,
@@ -97,7 +103,25 @@ async function makeLight(doc, { triangles, texture, surface, quality, uvbits }) 
     quantizationBits: { POSITION: 14, NORMAL: 10, COLOR: 8, TEX_COORD: uvbits, GENERIC: 12 },
     quantizationVolume: 'scene',
   });
-  return detail;
+}
+
+/**
+ * Bedding laid on a bed: its nodes join the light file's scene under their own names, and the file says what it is shown
+ * with, so the app can say that it is not included. The model's shape and pictures stay as they are.
+ */
+async function dress(doc, bedding, { uvbits }) {
+  const scene = doc.getRoot().getDefaultScene() ?? doc.getRoot().listScenes()[0];
+  const shownWith = bedding.getRoot().getAsset().extras?.shown_with ?? [];
+  mergeDocuments(doc, bedding);
+  for (const other of doc.getRoot().listScenes()) {
+    if (other === scene) continue;
+    for (const node of other.listChildren()) scene.addChild(node);
+    other.dispose();
+  }
+  await doc.transform(unpartition());
+  const about = doc.getRoot().getAsset();
+  about.extras = { ...about.extras, shown_with: shownWith };
+  compress(doc, uvbits);
 }
 
 /**
@@ -214,6 +238,7 @@ export async function run(mode, source, target, options = {}) {
   let detail = null;
   if (mode === 'web')
     detail = await makeLight(doc, { triangles: 90000, texture: 2048, surface: 1024, quality: 98, uvbits: 12, ...options });
+  else if (mode === 'dress') await dress(doc, await io.readBinary(new Uint8Array(readFileSync(options.with))), { uvbits: 12 });
   else if (mode === 'decode') await makePlain(doc);
   else throw new Error(`unknown mode ${mode}`);
   writeFileSync(target, await io.writeBinary(doc));
@@ -228,6 +253,7 @@ export async function run(mode, source, target, options = {}) {
     min,
     max,
     version: back.getRoot().getAsset().extras?.naqshkaar_light ?? null,
+    shown_with: back.getRoot().getAsset().extras?.shown_with ?? [],
     detail_kept: detail === null ? null : Math.round(detail * 1000) / 1000,
     textures: back.getRoot().listTextures().map((t) => ({ slot: t.getName() || null, type: t.getMimeType(), size: t.getSize() })),
     extensions: back.getRoot().listExtensionsUsed().map((e) => e.extensionName),
@@ -237,7 +263,10 @@ export async function run(mode, source, target, options = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [mode, source, target, ...rest] = process.argv.slice(2);
   const options = {};
-  for (let i = 0; i < rest.length; i += 2) options[rest[i].replace(/^--/, '')] = Number(rest[i + 1]);
+  for (let i = 0; i < rest.length; i += 2) {
+    const name = rest[i].replace(/^--/, '');
+    options[name] = name === 'with' ? rest[i + 1] : Number(rest[i + 1]);
+  }
   try {
     console.log(JSON.stringify(await run(mode, source, target, options)));
   } catch (error) {

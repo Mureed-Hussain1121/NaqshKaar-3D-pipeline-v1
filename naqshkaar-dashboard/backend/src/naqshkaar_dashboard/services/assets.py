@@ -38,7 +38,7 @@ from naqshkaar_dashboard import (
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import session_scope
 from naqshkaar_dashboard.models import Asset, GenerationJob, ProductPicture
-from naqshkaar_dashboard.services import pictures, questions
+from naqshkaar_dashboard.services import dress, pictures, questions
 from naqshkaar_dashboard.services.jobs import JobError, category_slug, now_utc, product_of, settle
 from naqshkaar_dashboard.storage import Storage
 
@@ -64,6 +64,7 @@ CHECK_LABELS = {
     "web_file": "File for the app",
     "web_colour": "The app's file has the model's colours",
     "web_detail": "Fabric and grain kept in the app's file",
+    "bedding": "The bed is dressed",
     "triangle_budget": "Light enough for a browser",
     "file_size": "File size",
     "visual_review": "Checked by a person",
@@ -128,7 +129,12 @@ def _matches(measured: float, expected: float) -> bool:
 
 
 BOX_NOTE = "The app will show this as a box until the listed size is right. Check the size on the store's page."
-LIGHT_CODES = ("web_file", "web_colour", "web_detail", "triangle_budget", "file_size")
+LIGHT_CODES = ("web_file", "web_colour", "web_detail", "bedding", "triangle_budget", "file_size")
+
+
+def shown_as_a_box(asset: Asset) -> bool:
+    """It had to be stretched so much that the app draws a labelled box instead."""
+    return bool(asset.distortion and round(asset.distortion, 6) > get_settings().distortion_fail)
 
 
 def light_is_current(asset: Asset) -> bool:
@@ -203,10 +209,16 @@ def _light_file(checks: Checks, storage: Storage, asset: Asset, fitted: bytes, s
     asset.web_path = f"assets/{asset.id}.web.glb"
     storage.write(asset.web_path, light)
     asset.web_size_bytes, asset.web_triangles, asset.web_version = len(light), int(info["triangles"]), info["version"]
-    asset.metrics = {**asset.metrics, "web_made_by": made_by, "web_sha256": hashlib.sha256(light).hexdigest(),
-                     "web_made_at": now_utc().isoformat()}  # fmt: skip
+    digest = hashlib.sha256(light).hexdigest()
+    asset.metrics = {**asset.metrics, "web_made_by": made_by, "web_sha256": digest, "web_made_at": now_utc().isoformat(),
+                     "bare_sha256": digest, "bare_triangles": asset.web_triangles}  # fmt: skip
     checks.add("web_file", "pass", "Made, and it opens at the right size.")
     checks.add("web_colour", "pass", f"Difference {colours.mean:.1f} (1 is just visible).", colours.as_json())
+
+    if asset.bedding and not shown_as_a_box(asset):
+        problem = dress.put_on(storage, asset)
+        checks.add("bedding", "warn" if problem else "pass", problem or "Its bedding is in the app's file.")
+        light = storage.path(asset.web_path).read_bytes()
 
     kept = info.get("detail_kept")
     if kept is not None:  # None: the model has no colour texture

@@ -156,7 +156,8 @@ def _still_used(db: Session, paths: Iterable[str]) -> set[str]:
 
 def files_of(kind: str, row: Any) -> list[str]:
     if kind == "model":
-        return [p for p in (row.glb_path, row.fit_path, row.web_path, row.worker_web_path, f"assets/{row.id}.photo.webp") if p]
+        return [p for p in (row.glb_path, row.fit_path, row.web_path, row.worker_web_path, f"assets/{row.id}.photo.webp",
+                            f"assets/{row.id}.web.glb", f"assets/{row.id}.dressed.glb") if p]  # fmt: skip
     if kind == "picture":
         return [p for p in (row.stored_path, row.cutout_path, row.mask_path) if p]
     return []
