@@ -37,6 +37,7 @@ class Machine:
     def __init__(self):
         self.on_card, self.most, self.loaded, self.events, self.free_gb = set(), 0, [], [], 15.0
         self.seed, self.shapes = None, {}
+        self.steps, self.stage, self.no_room_for = [], None, False
 
     def put(self, name):
         self.on_card.add(name)
@@ -98,6 +99,23 @@ def gpu(monkeypatch, tmp_path):
         def upsample(self, *_, **__):
             return None
 
+        def modules(self):
+            return []
+
+    # --- a sampler: as many steps as asked for, each with the features it is given
+    class Euler:
+        def __init__(self, sigma_min):
+            pass
+
+        def sample_once(self, model, x, t, t_prev, cond=None, **kwargs):
+            if m.no_room_for and cond.shape[1] > 5:
+                raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+            m.steps.append((m.stage, id(cond), cond.shape[1], kwargs["neg_cond"].shape[1]))
+
+        def sample(self, model, noise, cond, neg_cond, steps, guidance_strength):
+            for n in range(steps):
+                self.sample_once(model, noise, 1 - n / steps, 1 - (n + 1) / steps, cond, neg_cond=neg_cond)
+
     models = types.ModuleType("trellis2.models")
     models.Net = Network
     safetensors = types.ModuleType("safetensors.torch")
@@ -112,16 +130,19 @@ def gpu(monkeypatch, tmp_path):
             assert not self.low_vram and self.rembg_model is None
             return {"cond": self.image_cond_model(images, resolution)}
 
-        def _run(self, network, *more):
+        def _run(self, network, *more, sampler=None, cond=None, params=None):
             network.to(self._device)
             network(*more)
+            if sampler:
+                m.stage = sampler
+                getattr(self, f"{sampler}_sampler").sample(network, None, **cond, **params)
             network.cpu()
 
         def sample_sparse_structure(self, cond, resolution, num_samples, params):
             assert self.low_vram and num_samples == 1 and cond["neg_cond"].shape == cond["cond"].shape
             flow, decoder = self.models["sparse_structure_flow_model"], self.models["sparse_structure_decoder"]
             assert flow.resolution == 16  # read from its small file
-            self._run(flow)
+            self._run(flow, sampler="sparse_structure", cond=cond, params=params)
             self._run(decoder)
             m.events.append(("rough", m.seed, resolution, params))
             w, d, h = m.shapes.get(m.seed, (40, 20, 20))
@@ -129,25 +150,25 @@ def gpu(monkeypatch, tmp_path):
             return tensor(np.concatenate([np.zeros((len(grid), 1), int), grid], axis=1))
 
         def sample_shape_slat(self, cond, flow, coords, params):
-            self._run(flow)
+            self._run(flow, sampler="shape_slat", cond=cond, params=params)
             m.events.append(("shape", m.seed, coords, params))
             return "latent"
 
         def sample_shape_slat_cascade(self, lr, cond, flow_lr, flow, lr_res, res, coords, params, max_num_tokens):
             assert flow_lr.in_channels == 32 and lr_res == 512
-            self._run(flow_lr)
+            self._run(flow_lr, sampler="shape_slat", cond=lr, params=params)
             decoder = self.models["shape_slat_decoder"].to(self._device)
             decoder.low_vram = True
             decoder.upsample("latent", upsample_times=4)
             self.models["shape_slat_decoder"].cpu()
             self.models["shape_slat_decoder"].low_vram = False
-            self._run(flow)
+            self._run(flow, sampler="shape_slat", cond=cond, params=params)
             m.events.append(("shape", m.seed, coords, params))
             return "latent", res
 
         def sample_tex_slat(self, cond, flow, latent, params):
             assert flow[0].in_channels == 32  # not an nn.Module: asked as TRELLIS.2 asks a list
-            self._run(flow)
+            self._run(flow, sampler="tex_slat", cond=cond, params=params)
             m.events.append(("texture", params))
             return "paint"
 
@@ -176,7 +197,7 @@ def gpu(monkeypatch, tmp_path):
 
     pipelines = types.ModuleType("trellis2.pipelines")
     pipelines.Trellis2ImageTo3DPipeline = Pipeline
-    pipelines.samplers = types.SimpleNamespace(Euler=lambda sigma_min: "sampler")
+    pipelines.samplers = types.SimpleNamespace(Euler=Euler)
     extractor = types.ModuleType("trellis2.modules.image_feature_extractor")
     extractor.Dino = Look
     modules = types.ModuleType("trellis2.modules")
@@ -389,3 +410,59 @@ def test_several_pictures_are_off_unless_asked_for(gpu, tmp_path):
     assert three.meta["pictures"] == 3 and three.meta["settings"]["several_pictures"] == "join"
     assert engine.prepared.cond[1024]["cond"].shape == (1, 15, 8)  # their features one after the other
     assert engine.prepared.cond[1024]["neg_cond"].shape == (1, 15, 8)
+
+
+def pictures_seen(gpu, stage):
+    """Which picture each step of this stage looked at, by the order they first appear."""
+    seen: list[int] = []
+    out = []
+    for at, cond, _tokens, _neg in gpu.steps:
+        if at == stage:
+            if cond not in seen:
+                seen.append(cond)
+            out.append(seen.index(cond))
+    return out
+
+
+@pytest.mark.parametrize("way", [None, "join", "cycle", "route"])
+def test_one_picture_gives_exactly_todays_result_in_every_mode(gpu, tmp_path, way):
+    _, result = run(tmp_path, several_pictures=way, rough_shapes=1)
+    assert result.meta["pictures"] == 1 and result.meta["several_pictures"] == {"asked": None, "used": None, "why": None}
+    for stage in ("sparse_structure", "tex_slat"):
+        assert set(pictures_seen(gpu, stage)) == {0}
+    assert {(tokens, neg) for _, _, tokens, neg in gpu.steps} == {(5, 5)}
+
+
+def test_cycle_shows_one_picture_per_step_in_turn_in_all_three_stages(gpu, tmp_path):
+    _, result = run(tmp_path, pictures=3, several_pictures="cycle", rough_shapes=2, ss_steps=4, shape_steps=4, tex_steps=4)
+    assert result.meta["several_pictures"] == {"asked": "cycle", "used": "cycle", "why": None} and result.meta["pictures"] == 3
+    assert pictures_seen(gpu, "sparse_structure") == [0, 1, 2, 0] * 2  # both rough shapes start with the main one
+    assert pictures_seen(gpu, "tex_slat") == [0, 1, 2, 0]
+    shape = pictures_seen(gpu, "shape_slat")  # 512 first, then the same three pictures at 1024
+    assert shape == [0, 1, 2, 0, 3, 4, 5, 3]
+    assert all(tokens == neg == 5 for _, _, tokens, neg in gpu.steps)  # never more than one picture at a time
+
+
+def test_route_gives_the_main_picture_the_first_part_and_joins_them_after_it(gpu, tmp_path):
+    _, result = run(tmp_path, pictures=2, several_pictures="route", rough_shapes=2, ss_steps=8, shape_steps=3, tex_steps=3)
+    assert result.meta["several_pictures"]["used"] == "route"
+    first = [tokens for stage, _, tokens, _ in gpu.steps if stage == "sparse_structure"]
+    assert first == ([5] * 6 + [10] * 2) * 2  # 75 % of 8 steps see the main picture alone
+    assert all(tokens == 10 for stage, _, tokens, _ in gpu.steps if stage != "sparse_structure")
+    assert all(neg == 5 for *_, neg in gpu.steps)  # the pass without a picture stays as it is
+    assert gpu.loaded.count("sparse_structure_flow_model") == 1 and not gpu.on_card
+
+
+def test_when_the_card_is_too_small_for_route_the_job_goes_on_with_cycle_and_says_so(gpu, tmp_path):
+    gpu.no_room_for = True
+    said = []
+    engine = Trellis2Engine()
+    engine.load()
+    ctx = context(tmp_path, pictures=2, several_pictures="route", rough_shapes=1, ss_steps=4, shape_steps=2, tex_steps=2)
+    ctx.report = lambda progress, message: said.append(message)
+    result = engine.generate(ctx)
+    used = result.meta["several_pictures"]
+    assert (used["asked"], used["used"]) == ("route", "cycle") and "out of memory" in used["why"]
+    assert any("in turn" in m for m in said if m)
+    assert pictures_seen(gpu, "tex_slat") == [0, 1]
+    json.dumps(result.meta)

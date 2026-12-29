@@ -134,3 +134,28 @@ def test_better_on_most_means_more_than_half():
 def test_low_memory_is_said_before_the_real_test():
     low = gpu_test.Result("fabric sofa", 1, "x", Asset(), None, [{**STAGES[0], "least_free_ram_gb": 0.9}], 60)
     assert "Give Docker more" in gpu_test.memory_report(low)[-1]
+
+
+@pytest.mark.photo
+def test_one_photo_and_several_on_one_sheet(client, W, shop, make_product, tmp_path, capsys):  # noqa: F811
+    one, two = (make_product(title=t, width=120, depth=40, height=100, pictures=p) for t, p in
+                (("Red Velvet Sofa", ("plain.jpg",)), ("Blue Linen Sofa", ("plain.jpg", "plain2.jpg"))))  # fmt: skip
+    for product in (one, two):
+        run(shop, product, Exact(), queue=False)
+    sheet = tmp_path / "several.jpg"
+    assert cli.gpu_several_cmd(str(sheet), "mock", sleep=worker(client, W, FITS)) == 0
+    said = capsys.readouterr().out
+    assert "1 product(s), three models each" in said and "best view (route)" in said
+    with Session(get_engine()) as s:
+        jobs = s.scalars(select(GenerationJob).order_by(GenerationJob.created_at)).all()
+        assert {(j.product_id, j.params["several_pictures"], len(j.inputs), j.params["seed"]) for j in jobs} == {
+            (two["id"], None, 1, 1), (two["id"], "cycle", 2, 1), (two["id"], "route", 2, 1)} and len(jobs) == 3  # fmt: skip
+        kept = s.get(GenerationEngine, "mock").default_params
+    assert "several_pictures" not in kept  # nothing changes by itself
+    assert Image.open(sheet).size == (14 + 4 * 374, 70 + 360 + 14 + 58)
+    # asked again, nothing is made twice
+    assert cli.gpu_several_cmd(str(sheet), "mock", sleep=lambda s: pytest.fail("nothing is waiting")) == 0
+
+
+def test_without_a_second_photo_it_says_what_to_do(ready, capsys):
+    assert cli.gpu_several_cmd(None, "mock") == 1 and "two photos" in capsys.readouterr().err

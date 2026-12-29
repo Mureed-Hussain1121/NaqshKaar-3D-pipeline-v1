@@ -43,7 +43,7 @@ from naqshkaar_dashboard import images, scraper
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.models import Asset, ProductEdit, ProductPicture, Publication
 from naqshkaar_dashboard.services import app_check, history, pictures
-from naqshkaar_dashboard.services.assets import _dims_changed, light_is_current
+from naqshkaar_dashboard.services.assets import _dims_changed, light_is_current, may_stand_backwards
 from naqshkaar_dashboard.services.jobs import JobError, category_slug, get_product, now_utc
 from naqshkaar_dashboard.storage import Storage
 from naqshkaar_dashboard.supabase import Supabase, SupabaseError
@@ -741,6 +741,7 @@ def standing(db: Session, storage: Storage, product_id: int) -> dict[str, Any] |
     return {
         "product_id": product_id, "title": product["title"], "retailer": product["retailer"], "state": state, "reasons": reasons,
         "asset_id": str(asset.id) if asset else None, "shown_as_a_box": bool(asset and shown_as_a_box(asset)),
+        "may_stand_backwards": bool(asset and may_stand_backwards(asset)),
         "published_at": ours.created_at.isoformat() if ours else None, "published_by": ours.published_by if ours else None,
         "model_path": ours.model_path if ours else None, "supabase_id": ours.supabase_id if ours else None,
         "last_error": last.error if last and last.status == "failed" else None,

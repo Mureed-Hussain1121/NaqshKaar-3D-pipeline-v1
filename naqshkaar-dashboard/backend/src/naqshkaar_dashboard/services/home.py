@@ -32,7 +32,8 @@ def overview(db: Session, storage: Storage) -> dict[str, Any]:
     pictures = sum(1 for _, s in steps if s.who == "person" and s.stage in ("size_ok", "picture_ok"))
     looking = db.scalar(select(func.count(func.distinct(Asset.product_id))).where(Asset.status == "in_review")) or 0
     old_light = sum(assets.wants_new_light(a) for a in db.scalars(select(Asset).where(Asset.status.in_(("approved", "in_review")))))
-    states = [i["state"] for i in publish.overview(db, storage)]
+    standing = publish.overview(db, storage)
+    states = [i["state"] for i in standing]
     c = scraper.catalogue.c
     reasons = db.scalars(select(c.review_reasons).where(c.is_active, c.deleted_at.is_(None), func.cardinality(c.review_reasons) > 0))
     held = sum(any(code.startswith(HELD_FOR_SIZE) for code in found) for found in reasons)
@@ -49,6 +50,8 @@ def overview(db: Session, storage: Storage) -> dict[str, Any]:
             need("pictures", pictures, "pictures to choose or correct", "Choose", "/review?only=pictures"),
             need("failed", failed_jobs(db), "jobs failed", "See why", "/jobs?status=failed"),
             need("light", old_light, "app versions made by an older tool", "Make them again", "/publish?do=light"),
+            need("backwards", sum(i["may_stand_backwards"] for i in standing), "approved models may stand the wrong way round", "Look at them",
+                 "/publish?state=backwards"),
             need("ready", states.count("ready"), "ready to publish", "Publish", "/publish?state=ready"),
             need("changed", states.count("update_ready"), "changed since they were published", "Publish again", "/publish?state=update_ready"),
             need("sizes", held, "products held back for their size", "Set the sizes", "/products?held=size"),

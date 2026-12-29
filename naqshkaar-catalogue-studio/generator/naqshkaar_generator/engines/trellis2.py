@@ -9,6 +9,7 @@ One cut-out in, one GLB with PBR textures out. Written for a 16 GB card in a com
 * The first stage is cheap and decides the proportions. Twelve rough shapes are made, measured against the listed width,
   depth and height (a quarter turn is allowed), and only the best ones are finished: candidate 0 gets the best, 1 the next.
 * Every setting, seed, score and the memory of each stage is sent along with the model.
+* Several photos of one product: `several_pictures` is None (one picture), "cycle" or "route" (several.py).
 
 The texture keeps transparency in its alpha channel but the file says OPAQUE: the dashboard decides about glass.
 o_voxel's baking uses nvdiffrast, whose licence allows research and evaluation only (docs/GPU_WORKER_SETUP.md).
@@ -27,6 +28,7 @@ from typing import Any, Callable
 
 from ..memory import GB, Stages
 from ..picture import prepare
+from . import several
 from .base import Engine, EngineResult, EngineUnavailable, JobContext, add_to_path, free_gpu_memory, repo_path
 
 CHECKED_AGAINST = "75fbf01"
@@ -67,7 +69,11 @@ class OnDemand:
     it, and dropped when TRELLIS.2 moves it back (``low_vram`` does both around every stage)."""
 
     def __init__(self, load: Callable[[], Any], args: dict[str, Any]) -> None:
-        object.__setattr__(self, "_own", {"load": load, "args": args, "net": None, "held": False, "set": {}})
+        object.__setattr__(self, "_own", {"load": load, "args": args, "net": None, "held": False, "set": {}, "dress": None})
+
+    def dress(self, change: Callable[[Any], None] | None) -> None:
+        """Called with the network each time it was read. It goes with the network: the next one is plain again."""
+        self._own["dress"] = change
 
     def to(self, *_: Any) -> OnDemand:
         own = self._own
@@ -75,6 +81,8 @@ class OnDemand:
             own["net"] = own["load"]()
             for name, value in own["set"].items():
                 setattr(own["net"], name, value)
+            if own["dress"] is not None:
+                own["dress"](own["net"])
         return self
 
     def cpu(self) -> OnDemand:
@@ -124,6 +132,10 @@ class Prepared:
     rough: list[dict[str, Any]] = field(default_factory=list)  # best first; "coords" is not sent to the dashboard
     stages: list[dict[str, Any]] = field(default_factory=list)
     pictures: int = 1
+    views: dict[int, list[Any]] = field(default_factory=dict)  # resolution -> each picture's features, the main one first
+    way: str | None = None  # how several pictures are used; None with one picture
+    fell_back: str | None = None  # why `route` was given up for `cycle`
+    router: Any = None  # of the first stage, whose networks are read once for all rough shapes
 
 
 class Trellis2Engine(Engine):
@@ -217,8 +229,8 @@ class Trellis2Engine(Engine):
         out = {name: ctx.param(name, default) for name, default in DEFAULTS.items()}
         if out["pipeline_type"] not in MODES:
             raise ValueError(f"pipeline_type must be one of {', '.join(MODES)}")
-        if out["several_pictures"] not in (None, "join"):
-            raise ValueError("several_pictures must be empty or 'join'")
+        if out["several_pictures"] not in several.WAYS:
+            raise ValueError(f"several_pictures must be empty or one of {', '.join(w for w in several.WAYS if w)}")
         out["rough_shapes"] = max(1, min(48, int(out["rough_shapes"])))
         return out
 
@@ -246,7 +258,8 @@ class Trellis2Engine(Engine):
                 raise ValueError("the cut-out has no transparency: the dashboard must send RGBA")
             pictures.append(prepare(image))
 
-        ready = Prepared(key=(ctx.job_id, seed), cond={}, pictures=len(pictures))
+        ready = Prepared(key=(ctx.job_id, seed), cond={}, pictures=len(pictures),
+                         way=settings["several_pictures"] if len(pictures) > 1 else None)
         with self.stages("reading the picture", 2.0):
             look = getattr(image_feature_extractor, self.cond_args["name"])(**self.cond_args["args"])
             look.cuda()
@@ -254,11 +267,12 @@ class Trellis2Engine(Engine):
             try:
                 for resolution in (512,) if settings["pipeline_type"] == "512" else (512, 1024):
                     each = [self.pipe.get_cond([p], resolution)["cond"] for p in pictures]
-                    # Several pictures of one product, an experiment, off by default: the networks look at the features
-                    # of all pictures at once, put one after the other. The idea (not the code) is that of the ComfyUI
-                    # node https://comfy.icu/node/BD_Trellis2MultiImageConditioning; TRELLIS.2 itself takes one picture.
-                    cond = each[0] if len(each) == 1 else torch.cat(each, dim=1)
-                    ready.cond[resolution] = {"cond": cond, "neg_cond": torch.zeros_like(cond)}
+                    main = each[0]
+                    ready.views[resolution] = each
+                    ready.cond[resolution] = {"cond": main, "neg_cond": torch.zeros_like(main)}
+                    if ready.way == "join":  # for comparison only: the features of all pictures, one after the other
+                        cond = torch.cat(each, dim=1)
+                        ready.cond[resolution] = {"cond": cond, "neg_cond": torch.zeros_like(cond)}
             finally:
                 self.pipe.image_cond_model, self.pipe.low_vram = None, True
                 del look
@@ -275,12 +289,17 @@ class Trellis2Engine(Engine):
             try:
                 for number in range(count):
                     ctx.step(5 + 25 * number / count, f"rough shape {number + 1} of {count}")
-                    torch.manual_seed(seed + number)
-                    coords = self.pipe.sample_sparse_structure(ready.cond[512], FINE_GRID, 1, params)
+
+                    def rough(cond: dict[int, Any], number: int = number) -> Any:
+                        torch.manual_seed(seed + number)
+                        return self.pipe.sample_sparse_structure(cond[512], FINE_GRID, 1, params)
+
+                    coords = self._look(ready, "sparse_structure", [first[0]], rough, first_stage=True)
                     ready.rough.append(_measure(coords, listed, seed + number))
             finally:
                 for network in first:
                     network.hold(False)
+                    network.dress(None)
         ready.rough = [r for r in ready.rough if r["coords"] is not None]
         if not ready.rough:
             raise RuntimeError("every rough shape came out empty: the cut-out may show nothing the model knows")
@@ -288,6 +307,47 @@ class Trellis2Engine(Engine):
             ready.rough.sort(key=lambda r: r["stretch"])  # stable: equal ones keep the order of their seeds
         ready.stages = self.stages.done
         return ready
+
+    def _look(self, ready: Prepared, sampler_name: str, networks: list[OnDemand], stage: Callable[[dict[int, Any]], Any],
+              first_stage: bool = False) -> Any:
+        """Run one stage with the pictures used the chosen way. When the card's memory runs out for `route`, the stage runs
+        again with `cycle`, and so do the ones after it: `stage` sets its own seed, so nothing else changes."""
+        import torch
+
+        if ready.way in (None, "join"):
+            return stage(ready.cond)
+        sampler = getattr(self.pipe, f"{sampler_name}_sampler")
+        if ready.way == "route":
+            router = ready.router if first_stage and ready.router else several.Router(ready.pictures)
+            joint = {r: torch.cat(each, dim=1) for r, each in ready.views.items()}
+            if router is not ready.router:
+                for network in networks:
+                    network.drop()  # one that is held was read without the router
+                    network.dress(router.into)
+            ready.router = router if first_stage else None
+            try:
+                if first_stage:
+                    router.tokens = ready.views[512][0].shape[1]
+                    with several.main_first(sampler, ready.cond[512]["cond"], joint[512]):
+                        return stage(ready.cond)
+                router.tokens = None  # each resolution has its own number of tokens
+                every = {id(joint[r]): each[0].shape[1] for r, each in ready.views.items()}
+                with several.told_apart(sampler, router, every):
+                    return stage({r: {"cond": joint[r], "neg_cond": ready.cond[r]["neg_cond"]} for r in joint})
+            except RuntimeError as exc:
+                if not several.out_of_memory(exc):
+                    raise
+                ready.way, ready.fell_back = "cycle", f"{sampler_name}: {str(exc)[:200]}"
+                self.say("the graphics memory is too small to give every part its best picture: the pictures are used in turn")
+            finally:
+                if not first_stage:
+                    for network in networks:
+                        network.dress(None)
+                        network.drop()
+                del joint
+            free_gpu_memory()
+        with several.in_turn(sampler, ready.views):
+            return stage(ready.cond)
 
     def generate(self, ctx: JobContext) -> EngineResult:
         import torch
@@ -316,20 +376,30 @@ class Trellis2Engine(Engine):
         coords = chosen["coords"]
         if grid != FINE_GRID:  # what TRELLIS.2's max pooling gives: a coarse cell is full when any of its fine ones is
             coords = torch.cat([coords[:, :1], coords[:, 1:] // (FINE_GRID // grid)], dim=1).unique(dim=0)
-        cond = ready.cond[512 if settings["pipeline_type"] == "512" else 1024]
+        fine = 512 if settings["pipeline_type"] == "512" else 1024
         shape, texture = self._sampler(settings, "shape", "shape_slat"), self._sampler(settings, "tex", "tex_slat")
         networks = [pipe.models[name] for name in shape_names]
         torch.manual_seed(chosen["seed"])
+
+        def shaping(cond: dict[int, Any]) -> tuple[Any, int]:
+            if ready.way:  # it may run a second time (`_look`): the same noise then
+                torch.manual_seed(chosen["seed"])
+            if len(networks) == 2:
+                return pipe.sample_shape_slat_cascade(cond[512], cond[1024], *networks, 512, resolution, coords, shape,
+                                                      int(settings["max_num_tokens"]))
+            return pipe.sample_shape_slat(cond[fine], networks[0], coords, shape), resolution
+
+        def painting(cond: dict[int, Any]) -> Any:
+            if ready.way:
+                torch.manual_seed(chosen["seed"] + 1)
+            return pipe.sample_tex_slat(cond[fine], pipe.models[tex_name], latent, texture)
+
         try:
             with self.stages("shape"):
-                if len(networks) == 2:
-                    latent, resolution = pipe.sample_shape_slat_cascade(
-                        ready.cond[512], cond, *networks, 512, resolution, coords, shape, int(settings["max_num_tokens"]))
-                else:
-                    latent = pipe.sample_shape_slat(cond, networks[0], coords, shape)
+                latent, resolution = self._look(ready, "shape_slat", networks, shaping)
             ctx.step(55, "texture")
             with self.stages("texture"):
-                paint = pipe.sample_tex_slat(cond, pipe.models[tex_name], latent, texture)
+                paint = self._look(ready, "tex_slat", [pipe.models[tex_name]], painting)
             free_gpu_memory()
             ctx.step(75, "decoding")
             with self.stages("decoding"):
@@ -362,6 +432,8 @@ class Trellis2Engine(Engine):
         meta = {
             "engine_version": "TRELLIS.2-4B", "checked_against": CHECKED_AGAINST, "seed": chosen["seed"],
             "settings": settings, "resolution": resolution, "pictures": ready.pictures, "rough_shapes": rough,
+            "several_pictures": {"asked": settings["several_pictures"] if ready.pictures > 1 else None, "used": ready.way,
+                                 "why": ready.fell_back},
             "stages": [*ready.stages, *self.stages.done],
         }
         ready.stages = []  # told once, with the first candidate

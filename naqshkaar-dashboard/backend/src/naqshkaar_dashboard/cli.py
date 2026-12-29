@@ -14,6 +14,7 @@ run [--no-queue]              do every step that needs no person: pictures, cut-
 flow [--all] [--json]         where every product is, what stops it and who does what next
 calibration [--queue]         eight varied products to test the GPU worker with
 gpu-test STEP [--keep]        the first day on the GPU: memory, a, b, c, d, e; makes one comparison sheet a step
+gpu-test several              one photo against several, both ways, on one sheet (needs the GPU computer)
 replace-list [--output FILE]  rows entered by hand in Supabase next to what would replace them (reads only)
 get-cutout-model [--from F]   download the background remover (224 MB, MIT) and check it
 get-click-model               download the model behind "Click the object" (155 MB, Apache 2.0) and check it; optional
@@ -560,6 +561,42 @@ def gpu_test_cmd(step: str | None, keep: bool, use: bool, output: str | None, en
     return 0
 
 
+def gpu_several_cmd(output: str | None, engine_code: str, sleep=None) -> int:
+    """One photo, `cycle` and `route`, with the same settings and seed, on one sheet."""
+    import time
+    from pathlib import Path
+
+    from naqshkaar_dashboard.config import get_settings
+    from naqshkaar_dashboard.services import gpu_test
+
+    storage, state = get_storage(), gpu_test.State(get_settings().data_dir)
+    say = lambda line: print(line, flush=True)  # noqa: E731
+    try:
+        with session_scope() as db:
+            products = gpu_test.start_several(db, storage, state, engine_code=engine_code, say=say)
+        say(f"{len(products)} product(s), three models each. The dashboard and the worker have to be running; Ctrl+C stops only this waiting.")
+        these = gpu_test.several_state(state, products)
+        for step in gpu_test.WAYS:
+            gpu_test.wait(get_engine(), these, step, say=say, sleep=sleep or time.sleep)
+    except jobs.JobError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        say("Stopped waiting. The jobs go on; the same command picks them up again.")
+        return 1
+    with session_scope() as db:
+        found = {step: gpu_test.results(db, these, step) for step in gpu_test.WAYS}
+        page = gpu_test.several_sheet(storage, found)
+    path = Path(output) if output else get_settings().data_dir / "gpu-test" / "several.jpg"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    page.save(path, quality=92)
+    for step, results in found.items():
+        like = [r.overlap for r in results if r.overlap is not None]
+        say(f"{gpu_test.WAYS[step][0]:<20} like the photo {sum(like) / len(like):.0%}" if like else f"{gpu_test.WAYS[step][0]:<20} no model")
+    say(f"Sheet: {path.resolve()}\nLook at the backs and sides too (Review). To change how several photos are used: Settings, Quality.")
+    return 0
+
+
 def replace_list(output: str | None) -> int:
     from pathlib import Path
 
@@ -650,7 +687,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--queue", action="store_true")
     p.add_argument("--engine")
     p = sub.add_parser("gpu-test")
-    p.add_argument("step", nargs="?", choices=("memory", "a", "b", "c", "d", "e"), help="none: show where the test stands")
+    p.add_argument("step", nargs="?", choices=("memory", "a", "b", "c", "d", "e", "several"), help="none: show where the test stands")
     p.add_argument("--keep", action="store_true", help="this step's change stays for the steps after it")
     p.add_argument("--use", action="store_true", help="make everything kept the engine's settings for all jobs")
     p.add_argument("--output", help="the sheet to write (default: DATA_DIR/gpu-test/step-STEP.jpg)")
@@ -686,7 +723,7 @@ def main(argv: list[str] | None = None) -> None:
         "run": lambda: run_cmd(args.ids, args.engine, not args.no_queue),
         "flow": lambda: flow_cmd(args.all_products, args.as_json),
         "calibration": lambda: calibration_cmd(args.queue, args.engine),
-        "gpu-test": lambda: gpu_test_cmd(args.step, args.keep, args.use, args.output, args.engine),
+        "gpu-test": lambda: gpu_several_cmd(args.output, args.engine) if args.step == "several" else gpu_test_cmd(args.step, args.keep, args.use, args.output, args.engine),
         "replace-list": lambda: replace_list(args.output),
         "get-cutout-model": lambda: get_cutout_model(args.source),
         "get-click-model": lambda: get_click_model(),

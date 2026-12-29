@@ -18,6 +18,7 @@ const GROUPS: { value: string; label: string; has: (i: PublishItem) => boolean }
   { value: "update_ready", label: "Newer here", has: (i) => i.state === "update_ready" },
   { value: "live", label: "Live", has: (i) => isLive(i.state) },
   { value: "hidden", label: "Hidden", has: (i) => i.state === "hidden" },
+  { value: "backwards", label: "Wrong way round?", has: (i) => i.may_stand_backwards },
   { value: "blocked", label: "Held back", has: (i) => i.state === "blocked" || i.state === "published_blocked" },
 ];
 const ASK: Record<LiveAction, { title: string; what: string; color?: string }> = {
@@ -74,7 +75,7 @@ export default function PublishPage() {
 
       <Group gap="sm" align="flex-end">
         <SegmentedControl size="xs" value={group.value} onChange={(v) => setParams(v === "all" ? {} : { state: v }, { replace: true })} style={{ maxWidth: "100%", overflowX: "auto" }}
-          aria-label="Which products" data={GROUPS.map((g) => ({ value: g.value, label: `${g.label} (${items.filter(g.has).length})` }))} />
+          aria-label="Which products" data={GROUPS.filter((g) => g.value !== "backwards" || items.some(g.has)).map((g) => ({ value: g.value, label: `${g.label} (${items.filter(g.has).length})` }))} />
         <TextInput size="xs" placeholder="Search" aria-label="Search" leftSection={<IconSearch size={14} aria-hidden />} value={search} onChange={(e) => setSearch(e.currentTarget.value)} />
       </Group>
 
@@ -97,6 +98,7 @@ export default function PublishPage() {
                 <Stack gap={2} style={{ minWidth: 0, flex: 1 }}>
                   <Group gap="xs"><Anchor component={Link} to={`/products/${i.product_id}?tab=app`} fw={600} size="sm" style={{ overflowWrap: "anywhere" }}>{i.title}</Anchor>
                     <Badge size="sm" variant="light" color={s.color}>{s.label}</Badge>{i.shown_as_a_box && <Badge size="sm" variant="light" color="orange">Shown as a box</Badge>}</Group>
+                  {i.may_stand_backwards && <Text size="xs" c="orange">It may stand the wrong way round. <Anchor component={Link} to={`/review/${i.product_id}`} size="xs">Look at it, and turn it around</Anchor></Text>}
                   {changed.length > 0 && <Text size="xs" c="blue">Different here: {changed.map((k) => k.replace(/_/g, " ")).join(", ")}</Text>}
                   {i.reasons.map((r) => <Text key={r} size="xs" c="orange">{r}</Text>)}
                   {i.last_error && <Text size="xs" c="red">The last try failed: {i.last_error}</Text>}

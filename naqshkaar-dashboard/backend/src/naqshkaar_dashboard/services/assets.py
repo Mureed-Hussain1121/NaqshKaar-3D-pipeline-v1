@@ -348,7 +348,7 @@ def _photo_comparison(checks: Checks, db: Session, storage: Storage, asset: Asse
 
     asset.metrics = {**asset.metrics, "photo_overlap": found["overlap"]}
     if match.elsewhere is not None:  # said first: a sofa that shows its back to the room is worse than a loose outline
-        behind = abs(match.elsewhere) > 120
+        behind = abs(match.elsewhere) > 120  # as may_stand_backwards
         checks.add("photo_match", "warn",
                    ("The photo fits it better from behind: it probably stands the wrong way round. Turn it around."
                     if behind else "The photo fits it better from its side: is its front at the front label? Turn it if not."),
@@ -364,6 +364,12 @@ def _photo_comparison(checks: Checks, db: Session, storage: Storage, asset: Asse
 def photo_picture(asset: Asset) -> str:
     """The photo, the model from its angle and (with a correction) the model corrected, next to each other."""
     return f"assets/{asset.id}.photo.webp"
+
+
+def may_stand_backwards(asset: Asset) -> bool:
+    """The photo fits it clearly better from behind (photo_match.py): a person should look again."""
+    elsewhere = (asset.photo_match or {}).get("elsewhere")
+    return elsewhere is not None and abs(elsewhere) > 120
 
 
 def _score(asset: Asset) -> float:

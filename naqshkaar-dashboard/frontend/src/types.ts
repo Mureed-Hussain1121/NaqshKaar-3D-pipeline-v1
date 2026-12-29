@@ -330,6 +330,7 @@ export interface PublishItem {
   title: string;
   retailer: string;
   shown_as_a_box: boolean;
+  may_stand_backwards: boolean;
   published_by: string | null;
   supabase_id: string | null;
   changed: Record<string, { app: unknown; here: unknown }>;

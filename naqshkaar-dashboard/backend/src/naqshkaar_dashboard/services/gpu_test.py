@@ -7,6 +7,8 @@
     d        the 1536 pipeline
     e        several pictures of the product at once
 
+    several  (on its own, after the others) products with at least two good photos: one photo, "cycle" and "route"
+
 Each step is the kept settings plus its own change, with the same pictures and the same seed. It is measured against the
 step kept last by how well each model covers its photo (photo_match.py), and whether the checks let it through at all; a person looks at the sheet and decides. What was
 kept, and the eight products, stand in DATA_DIR/gpu-test.json, so a step that was interrupted simply goes on.
@@ -40,6 +42,11 @@ STEPS: dict[str, tuple[str, dict[str, Any]]] = {
     "d": ("1536 pipeline", {"pipeline_type": "1536_cascade"}),
     "e": ("several pictures at once", {"several_pictures": "join"}),
 }
+# the three ways the `several` step compares: with the kept settings, the same photos and the same seed
+WAYS: dict[str, tuple[str, str | None]] = {
+    "several-one": ("one photo", None), "several-cycle": ("in turn (cycle)", "cycle"), "several-route": ("best view (route)", "route"),
+}  # fmt: skip
+SEVERAL_MOST = 6  # products: three models each
 SAME = 0.01  # a smaller difference in overlap is no difference
 WAITING = ("received", "checking")
 
@@ -118,6 +125,75 @@ def start(db: Session, storage: Storage, state: State, step: str, *, engine_code
         except (jobs.JobError, ValueError) as exc:
             say(f"{kind} (#{product_id}): not made, {exc}")
     return queued
+
+
+def with_several(db: Session, storage: Storage) -> list[tuple[int, list[Any]]]:
+    """Products that have at least two photos with a good cut-out: (product, its photos, the chosen one first). From the
+    working list, when there is one."""
+    out = []
+    for f in flow.load(db, flow.selected(db) or flow.everything(db)):
+        if f.product["in_stock"] is False or any(i.kind == "size" for i in f.issues):
+            continue
+        good = [p for p in f.pictures if p.cutout_path and storage.exists(p.cutout_path) and p.mark != "not_this" and not f.problems(p)]
+        good.sort(key=lambda p: (not p.chosen, p.mark != "side"))
+        if len(good) > 1 and good[0].chosen:
+            out.append((f.product["id"], good[: jobs.MAX_PICTURES]))
+    return out[:SEVERAL_MOST]
+
+
+def start_several(db: Session, storage: Storage, state: State, *, engine_code: str, say: Callable[[str], None] = print) -> list[int]:
+    """Queue what is still missing. Returns the products, for `results`."""
+    found = with_several(db, storage)
+    if not found:
+        raise jobs.JobError("No product has two photos with a good cut-out: add another side on a product's Pictures page first")
+    for product_id, photos in found:
+        for step, (what, way) in WAYS.items():
+            job = _job(db, product_id, step)
+            if job is not None and job.status not in ("failed", "cancelled"):
+                continue
+            jobs.create_picture_job(
+                db, storage, picture=photos[0], more=photos[1:] if way else (), engine_code=engine_code, candidates=1, priority=100,
+                params={**state.settings(), "several_pictures": way, "gpu_test": step}, note=f"GPU test: {what}",
+            )  # fmt: skip
+            say(f"#{product_id}: {what}, {len(photos) if way else 1} photo(s)")
+    return [product_id for product_id, _ in found]
+
+
+def several_state(state: State, product_ids: list[int]) -> State:
+    """The same test over these products, for `waiting`, `wait` and `results`."""
+    other = State(state.path.parent)
+    other.products = {f"#{i}": i for i in product_ids}
+    return other
+
+
+def several_sheet(storage: Storage, found: dict[str, list[Result]]) -> Image.Image:
+    """One row for each product: the photo, then the three models from the photo's angle, each with its likeness, time and
+    memory. A person decides; nothing is changed by itself."""
+    rows = list(zip(*found.values(), strict=True))
+    width, row = GAP + 4 * (TILE + GAP), TILE + GAP + 58
+    page = Image.new("RGB", (width, 70 + row * len(rows)), "white")
+    draw = ImageDraw.Draw(page)
+    for n, head in enumerate(["the store's photo", *(WAYS[k][0] for k in found)]):
+        draw.text((GAP + n * (TILE + GAP), 24), head, INK, _font(22))
+    for n, results_ in enumerate(rows):
+        y = 70 + n * row
+        photo = next((t for t in (_tile(storage, r, 0) for r in results_) if t), None)
+        for column, tile in enumerate([photo, *(_tile(storage, r, 1) for r in results_)]):
+            at = (GAP + column * (TILE + GAP), y)
+            if tile:
+                page.paste(tile, at)
+            else:
+                draw.rectangle((*at, at[0] + TILE, at[1] + TILE), outline=(200, 200, 200))
+        for text_, line in zip(_wrap(draw, results_[0].title, _font(16), TILE, 2), (0, 20), strict=False):
+            draw.text((GAP, y + TILE + 6 + line), text_, GREY, _font(16))
+        for column, r in enumerate(results_, 1):
+            numbers = ", ".join(_numbers(r, None)) if r.asset else (r.trouble or "")
+            used = ((r.asset.runtime_meta or {}).get("several_pictures") or {}) if r.asset else {}
+            if used.get("why"):
+                numbers = f"went on as {used['used']}: too little memory. " + numbers
+            for line, text_ in enumerate(_wrap(draw, numbers, _font(15), TILE, 3)):
+                draw.text((GAP + column * (TILE + GAP), y + TILE + 6 + 18 * line), text_, INK if r.asset else RED, _font(15))
+    return page
 
 
 def _job(db: Session, product_id: int, step: str) -> GenerationJob | None:

@@ -589,7 +589,7 @@ def test_the_first_page_counts_what_needs_a_person(client, A, W, make_product, s
         conn.execute(text("UPDATE studio.assets SET web_version = '1.0.0' WHERE status = 'in_review'"))
     page = client.get("/api/home", headers=A).json()
     counts = {n["code"]: n["count"] for n in page["needs"]}
-    assert counts == {"models": 1, "pictures": 0, "failed": 0, "light": 1, "ready": 1, "changed": 0, "sizes": 1}
+    assert counts == {"models": 1, "pictures": 0, "failed": 0, "light": 1, "backwards": 0, "ready": 1, "changed": 0, "sizes": 1}
     assert page["last_price_update"] and page["gpu"]["online"]
     publish(client, A, ready["id"])
     change(client, A, ready["id"], 0, title="Another name")
