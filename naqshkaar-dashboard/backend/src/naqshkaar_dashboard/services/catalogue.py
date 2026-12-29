@@ -169,7 +169,7 @@ def summary(row: RowMapping) -> dict[str, Any]:
         "source_product_id": row["source_product_id"],
         "is_active": row["is_active"],
         "primary_image_url": row["primary_image_url"]
-        or (f"/api/pictures/{row['uploaded_picture_id']}/original" if row["uploaded_picture_id"] else None),
+        or (f"/api/pictures/{row['uploaded_picture_id']}/original?px=200" if row["uploaded_picture_id"] else None),
         "retailer": row["retailer"],
         "price_checked_at": _iso(row["price_checked_at"]),
         "live": row["live"],

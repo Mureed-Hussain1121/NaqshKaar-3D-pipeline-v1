@@ -1,59 +1,44 @@
-// Pick a product, an engine and pictures, then queue a generation job and watch it.
-// The choices adapt to the engine (TRELLIS.2 takes ONE picture: choosing works like a radio button),
-// and anything that affects the result (an estimated size, no worker online) is said BEFORE the job
-// is queued, not after a GPU has spent ten minutes on it.
+// Make a 3D model: a product, one to four of its pictures, how good and how many tries. A picture with a background gets
+// it removed first. Everything that affects the result is said before a GPU spends ten minutes on it.
 import {
-  Accordion, ActionIcon, Alert, Badge, Button, Card, Center, Grid, Group, Image, Modal,
-  NumberInput, Radio, ScrollArea, SegmentedControl, SimpleGrid, Skeleton, Stack, Text, Textarea,
-  TextInput, Title, UnstyledButton,
+  Accordion, Alert, Badge, Button, Card, Center, Grid, Group, NumberInput, ScrollArea, SegmentedControl, Select, SimpleGrid, Skeleton, Stack, Text,
+  Textarea, TextInput, Title, UnstyledButton,
 } from "@mantine/core";
 import { useDebouncedValue } from "@mantine/hooks";
-import { notifications } from "@mantine/notifications";
-import {
-  IconAlertTriangle, IconCube, IconExternalLink, IconInfoCircle, IconPlayerPlay,
-  IconSearch, IconZoomIn,
-} from "../icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { api } from "../api";
-import { CategoryLabel, ConfidenceBadge, Status3DBadge } from "../components/Badges";
+import { ConfidenceBadge, Status3DBadge } from "../components/Badges";
 import JobCard from "../components/JobCard";
-import ModelReview from "../components/ModelReview";
-import ProductDrawer from "../components/ProductDrawer";
 import ProductThumb from "../components/ProductThumb";
-import { explainReason, formatSize, isActiveJob, sizedImage } from "../format";
-import type { Engine, ProductDetail } from "../types";
+import { duration, formatSize, isActiveJob, sizedImage, small } from "../format";
+import { IconAlertTriangle, IconCube, IconInfoCircle, IconPlayerPlay, IconSearch } from "../icons";
+import type { Engine, Made, Picture, ProductDetail, Quality } from "../types";
+import { useAct } from "../work";
+
+const FLAT = new Set(["rug", "mirror", "wall_art"]);
+const MOST = 4;
 
 export default function GeneratePage() {
   const { productId } = useParams();
   const selected = productId ? Number(productId) : null;
   return (
     <Grid gutter="lg">
-      <Grid.Col span={{ base: 12, md: 4, lg: 3 }}>
-        <ProductPicker selected={selected} />
-      </Grid.Col>
+      <Grid.Col span={{ base: 12, md: 4, lg: 3 }} visibleFrom={selected === null ? undefined : "md"}><ProductPicker selected={selected} /></Grid.Col>
       <Grid.Col span={{ base: 12, md: 8, lg: 9 }}>
         {selected === null ? (
-          <Center mih={400}>
-            <Stack align="center" gap="xs">
-              <IconCube size={48} stroke={1.2} color="var(--mantine-color-dimmed)" aria-hidden />
-              <Title order={3}>Choose a product</Title>
-              <Text c="dimmed" size="sm" maw={380} ta="center">
-                Pick a product on the left. Products without a model are listed first.
-              </Text>
-            </Stack>
-          </Center>
-        ) : (
-          <Workspace productId={selected} />
-        )}
+          <Center mih={300}><Stack align="center" gap="xs">
+            <IconCube size={48} stroke={1.2} color="var(--mantine-color-dimmed)" aria-hidden />
+            <Title order={3}>Choose a product</Title>
+            <Text c="dimmed" size="sm" ta="center">Products without a model are listed first.</Text>
+          </Stack></Center>
+        ) : <Workspace productId={selected} />}
       </Grid.Col>
     </Grid>
   );
 }
-
-// ------------------------------------------------------------------------------ product list
 
 function ProductPicker({ selected }: { selected: number | null }) {
   const navigate = useNavigate();
@@ -62,389 +47,197 @@ function ProductPicker({ selected }: { selected: number | null }) {
   const [debounced] = useDebouncedValue(search, 300);
   const products = useQuery({
     queryKey: ["products", "picker", filter, debounced],
-    queryFn: () => api.products({
-      search: debounced, status_3d: filter === "all" ? null : filter, sort: "title", limit: 200,
-    }),
+    queryFn: () => api.products({ search: debounced, status_3d: ["all", "list"].includes(filter) ? null : filter, selected: filter === "list", limit: 200 }),
   });
   const items = products.data?.items ?? [];
   return (
     <Stack gap="sm">
       <Title order={3}>Products</Title>
-      <TextInput
-        placeholder="Search products"
-        aria-label="Search products"
-        leftSection={<IconSearch size={16} aria-hidden />}
-        value={search}
-        onChange={(e) => setSearch(e.currentTarget.value)}
-      />
-      <SegmentedControl
-        size="xs"
-        fullWidth
-        value={filter}
-        onChange={setFilter}
-        aria-label="Which products to list"
-        data={[
-          { value: "none", label: "No model" },
-          { value: "failed", label: "Failed" },
-          { value: "model_ready", label: "Has model" },
-          { value: "all", label: "All" },
-        ]}
-      />
+      <TextInput placeholder="Search products" aria-label="Search products" leftSection={<IconSearch size={16} aria-hidden />} value={search} onChange={(e) => setSearch(e.currentTarget.value)} />
+      <Select size="xs" aria-label="Which products" value={filter} onChange={(v) => setFilter(v ?? "none")} allowDeselect={false}
+        data={[{ value: "none", label: "Without a model" }, { value: "list", label: "On the working list" }, { value: "failed", label: "Whose job failed" }, { value: "model_ready", label: "To review" }, { value: "all", label: "All" }]} />
       <ScrollArea.Autosize mah="calc(100vh - 250px)" type="auto">
-        <Stack gap={4} role="list">
+        <Stack gap={4}>
           {products.isPending && Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} h={58} />)}
           {items.map((p) => (
-            <UnstyledButton
-              key={p.id}
-              role="listitem"
-              onClick={() => navigate(`/generate/${p.id}`)}
-              aria-current={p.id === selected ? "true" : undefined}
-              p={6}
-              style={{
-                borderRadius: 8,
-                background: p.id === selected ? "var(--mantine-primary-color-light)" : undefined,
-              }}
-            >
+            <UnstyledButton key={p.id} onClick={() => navigate(`/generate/${p.id}`)} aria-current={p.id === selected ? "true" : undefined} p={6}
+              style={{ borderRadius: 8, background: p.id === selected ? "var(--mantine-primary-color-light)" : undefined }}>
               <Group gap="sm" wrap="nowrap">
-                <ProductThumb url={p.primary_image_url} size={44} alt={p.title} />
+                <ProductThumb url={p.primary_image_url} size={44} alt="" />
                 <Stack gap={2} style={{ minWidth: 0, flex: 1 }}>
                   <Text size="sm" fw={600} truncate>{p.title}</Text>
-                  <Group gap={6} wrap="nowrap">
-                    <Status3DBadge status={p.status_3d} />
-                    <Text size="xs" c="dimmed" truncate className="numeric">{formatSize(p.dimensions)}</Text>
-                  </Group>
+                  <Group gap={6} wrap="nowrap"><Status3DBadge status={p.status_3d} /><Text size="xs" c="dimmed" truncate className="numeric">{formatSize(p.dimensions)}</Text></Group>
                 </Stack>
               </Group>
             </UnstyledButton>
           ))}
-          {products.data && items.length === 0 && (
-            <Text size="sm" c="dimmed" p="sm">
-              {filter === "none" ? "Every product has a model or a job. Choose “All” to see them." : "No products here."}
-            </Text>
-          )}
-          {products.data && products.data.total > items.length && (
-            <Text size="xs" c="dimmed" p="xs">Showing {items.length} of {products.data.total}. Search to narrow the list.</Text>
-          )}
+          {products.data && items.length === 0 && <Text size="sm" c="dimmed" p="sm">No products here.</Text>}
         </Stack>
       </ScrollArea.Autosize>
     </Stack>
   );
 }
 
-// ------------------------------------------------------------------------------ workspace
-
 function Workspace({ productId }: { productId: number }) {
   const product = useQuery({
-    queryKey: ["product", productId],
-    queryFn: () => api.product(productId),
-    refetchInterval: (q) =>
-      q.state.data?.jobs.some((j) => isActiveJob(j.status)) ||
-      ["received", "checking"].includes(q.state.data?.assets[0]?.status ?? "")
-        ? 2_500
-        : false,
+    queryKey: ["product", productId], queryFn: () => api.product(productId),
+    refetchInterval: (q) => (q.state.data?.jobs.some((j) => isActiveJob(j.status)) ? 3_000 : false),
   });
-  const engines = useQuery({ queryKey: ["engines"], queryFn: api.engines, refetchInterval: 10_000 });
-
-  if (product.isPending || engines.isPending) return <Skeleton h={500} />;
-  if (product.error) {
-    return <Alert color="red" icon={<IconAlertTriangle aria-hidden />} title="Could not load the product">{(product.error as Error).message}</Alert>;
-  }
-  if (engines.error) {
-    return <Alert color="red" icon={<IconAlertTriangle aria-hidden />} title="Could not load the engines">{(engines.error as Error).message}</Alert>;
-  }
-  const usable = (engines.data ?? []).filter((e) => e.is_enabled);
-  return <WorkspaceBody key={productId} p={product.data!} engines={usable} />;
+  const engines = useQuery({ queryKey: ["engines"], queryFn: api.engines, refetchInterval: 15_000 });
+  const pictures = useQuery({ queryKey: ["pictures", productId], queryFn: () => api.pictures(productId) });
+  if (product.isPending || engines.isPending || pictures.isPending) return <Skeleton h={500} />;
+  const error = product.error ?? engines.error ?? pictures.error;
+  if (error) return <Alert color="red" icon={<IconAlertTriangle aria-hidden />}>{(error as Error).message}</Alert>;
+  return <Body key={productId} p={product.data!} engines={(engines.data ?? []).filter((e) => e.is_enabled)} pictures={pictures.data ?? []} />;
 }
 
-function defaultEngine(engines: Engine[]): string | null {
-  const real = engines.filter((e) => e.code !== "mock");
-  return (real.find((e) => e.online_workers > 0) ?? engines.find((e) => e.online_workers > 0) ?? real[0] ?? engines[0])?.code ?? null;
-}
+const bestEngine = (engines: Engine[]) =>
+  (engines.find((e) => e.code === "trellis2") ?? engines.find((e) => e.code !== "mock") ?? engines[0])?.code ?? null;
 
-function WorkspaceBody({ p, engines }: { p: ProductDetail; engines: Engine[] }) {
-  const queryClient = useQueryClient();
-  const [engineCode, setEngineCode] = useState<string | null>(() => defaultEngine(engines));
-  const engine = engines.find((e) => e.code === engineCode) ?? null;
-  const primary = p.images.find((i) => i.is_primary) ?? p.images[0];
-  const [picked, setPicked] = useState<number[]>(primary ? [primary.id] : []);
-  const [limitNote, setLimitNote] = useState<string | null>(null);
-  const [zoom, setZoom] = useState<string | null>(null);
-  const [showDetails, setShowDetails] = useState(false);
+function Body({ p, engines, pictures }: { p: ProductDetail; engines: Engine[]; pictures: Picture[] }) {
+  const act = useAct();
+  const navigate = useNavigate();
+  const usable = pictures.filter((x) => !x.error && x.mark !== "not_this");
+  const main = usable.find((x) => x.mark === "main") ?? usable[0];
+  const [picked, setPicked] = useState<number[]>(main ? [main.id] : []);
+  const [quality, setQuality] = useState<Quality>("normal");
+  const [tries, setTries] = useState("2");
+  const [engineCode, setEngineCode] = useState<string | null>(() => bestEngine(engines));
   const [paramsText, setParamsText] = useState("");
-  const [priority, setPriority] = useState<number | string>(0);
-
-  useEffect(() => {
-    setParamsText(engine ? JSON.stringify(engine.default_params, null, 2) : "");
-    if (engine && picked.length > engine.max_input_images) {
-      setPicked((old) => old.slice(0, engine.max_input_images));
-      setLimitNote(`${engine.display_name} uses ${engine.max_input_images} picture${engine.max_input_images > 1 ? "s" : ""}; kept the first.`);
-    } else {
-      setLimitNote(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engineCode]);
+  const [priority, setPriority] = useState<number | string>(10);
+  const [way, setWay] = useState<string | null>(null);
+  const settings = useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 60_000 });
+  const times = useQuery({ queryKey: ["job-times"], queryFn: api.jobTimes, staleTime: 60_000 });
+  const engine = engines.find((e) => e.code === engineCode) ?? null;
+  const flat = FLAT.has(p.category?.slug ?? "");
 
   const params = useMemo(() => {
     if (!paramsText.trim()) return { value: {} as Record<string, unknown>, error: null };
     try {
-      const value = JSON.parse(paramsText);
-      if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        return { value: null, error: "Settings must be a JSON object, like {\"seed\": 7}" };
-      }
+      const value = JSON.parse(paramsText) as unknown;
+      if (typeof value !== "object" || value === null || Array.isArray(value)) return { value: null, error: "Write a JSON object, like {\"seed\": 7}" };
       return { value: value as Record<string, unknown>, error: null };
     } catch (e) {
       return { value: null, error: `Not valid JSON: ${(e as Error).message}` };
     }
   }, [paramsText]);
 
-  const togglePicture = (id: number) => {
-    if (!engine) return;
-    setLimitNote(null);
-    if (engine.max_input_images === 1) {
-      setPicked([id]); // one picture: choosing another one switches to it
-      return;
-    }
-    if (picked.includes(id)) {
-      setPicked(picked.filter((x) => x !== id));
-    } else if (picked.length >= engine.max_input_images) {
-      setLimitNote(`${engine.display_name} uses at most ${engine.max_input_images} pictures. Remove one to choose another.`);
-    } else {
-      setPicked([...picked, id]);
-    }
+  const toggle = (id: number) => {
+    if (flat) return setPicked([id]);
+    setPicked((old) => (old.includes(id) ? old.filter((x) => x !== id) : old.length < MOST ? [...old, id] : old));
   };
+  const several = !flat && picked.length > 1;
+  const oneOnly = !!engine && engine.max_input_images === 1;
+  const howSeveral = way ?? settings.data?.several_pictures ?? "cycle";
+  const uncut = usable.filter((x) => picked.includes(x.id) && !x.cutout_url).length;
+  const known = times.data?.items.find((t) => t.engine === engineCode && t.quality === quality);
+  const seconds = known ? known.seconds * Number(tries) : null;
+  const noSize = p.dimensions.width_cm === null || p.dimensions.depth_cm === null || p.dimensions.height_cm === null;
+  const blocked = !p.is_active ? "The store no longer lists this product." : !engine ? "Choose an engine." : picked.length === 0 ? "Choose a picture." : params.error ? "The raw settings are not right." : null;
 
-  const create = useMutation({
-    mutationFn: () =>
-      api.createJob({
-        product_id: p.id, engine: engine!.code, image_ids: picked,
-        params: params.value ?? {}, priority: Number(priority) || 0,
+  const make = () =>
+    act.mutate({
+      run: () => api.createJob({
+        product_id: p.id, engine: engine!.code, picture_ids: picked, candidates: Number(tries), quality,
+        params: { ...(several && oneOnly ? { several_pictures: howSeveral } : {}), ...(params.value ?? {}) }, priority: Number(priority) || 0,
       }),
-    onSuccess: () => {
-      notifications.show({
-        color: "teal",
-        title: "Job queued",
-        message: engine && engine.online_workers > 0 ? "A worker will pick it up shortly." : "It will start when a worker connects.",
-      });
-      queryClient.invalidateQueries({ queryKey: ["product", p.id] });
-      queryClient.invalidateQueries({ queryKey: ["products"] });
-      queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      queryClient.invalidateQueries({ queryKey: ["stats"] });
-    },
-  });
-
-  const sizeKnown = p.dimensions.width_cm !== null && p.dimensions.depth_cm !== null && p.dimensions.height_cm !== null;
-  const sizeWarning = !sizeKnown
-    ? "This product has no complete size. The model cannot be shown or checked at its real size."
-    : p.dimensions.source === "category_default" || p.dimensions.confidence === "low"
-      ? "This size is an estimate. The model will be scaled to it, so check it on the store page first."
-      : null;
-  const conflict = p.review_reasons.find((r) => r.startsWith("category_conflict:"));
-  const blocked = !p.is_active
-    ? "The store no longer lists this product."
-    : !engine
-      ? "Choose an engine."
-      : picked.length === 0
-        ? "Choose at least one picture."
-        : params.error
-          ? "Fix the advanced settings."
-          : null;
-  const latest = p.assets[0];
+      done: flat ? "Built from its size and photo" : uncut ? "Removing the background first, about 35 seconds" : "In the queue for the GPU computer",
+      then: (made: Made) => { if (made.asset_id) navigate(`/review/${p.id}`); },
+    });
 
   return (
     <Stack gap="lg">
       <Card withBorder padding="md">
-        <Group justify="space-between" wrap="nowrap" align="flex-start">
-          <Group wrap="nowrap" align="flex-start" style={{ minWidth: 0 }}>
-            <ProductThumb url={primary?.source_url ?? null} size={72} alt={p.title} />
+        <Group justify="space-between" align="flex-start">
+          <Group wrap="nowrap" align="flex-start" style={{ minWidth: 0, flex: "1 1 260px" }}>
+            <ProductThumb url={p.primary_image_url} size={64} alt={p.title} />
             <Stack gap={4} style={{ minWidth: 0 }}>
               <Title order={3} lineClamp={2}>{p.title}</Title>
-              <Group gap="sm">
-                <CategoryLabel category={p.category} source={p.category_source} reasons={p.review_reasons} />
-                <Group gap={6}>
-                  <Text size="sm" className="numeric">{formatSize(p.dimensions)}</Text>
-                  <ConfidenceBadge confidence={p.dimensions.confidence} source={p.dimensions.source} />
-                </Group>
-                <Status3DBadge status={p.status_3d} />
-              </Group>
+              <Group gap={6}><Text size="sm" className="numeric">{formatSize(p.dimensions)}</Text><ConfidenceBadge confidence={p.dimensions.confidence} source={p.dimensions.source} /><Status3DBadge status={p.status_3d} /></Group>
             </Stack>
           </Group>
-          <Group gap="xs" wrap="nowrap">
-            <Button variant="default" size="xs" onClick={() => setShowDetails(true)}>All details</Button>
-            <Button component="a" href={p.product_url} target="_blank" rel="noreferrer" variant="subtle" size="xs" rightSection={<IconExternalLink size={14} aria-hidden />}>
-              {p.store.name}
-            </Button>
-          </Group>
+          <Button component={Link} to={`/products/${p.id}`} variant="default" size="xs">Open the product</Button>
         </Group>
       </Card>
 
-      {sizeWarning && (
-        <Alert color="orange" icon={<IconAlertTriangle aria-hidden />} title="Check the size">{sizeWarning}</Alert>
-      )}
-      {conflict && (
-        <Alert color="orange" icon={<IconAlertTriangle aria-hidden />} title="Check the category">
-          {explainReason(conflict, p.id).help}
+      {(noSize || p.dimensions.confidence === "low") && (
+        <Alert color="orange" icon={<IconAlertTriangle aria-hidden />} title={noSize ? "It has no complete size" : "Its size is only an estimate"}>
+          The model is fitted to the size. Set the real one <Link to={`/products/${p.id}`}>on its page</Link> first.
         </Alert>
       )}
 
       <Stack gap="xs">
-        <Title order={4}>1. Engine</Title>
-        <Radio.Group value={engineCode} onChange={setEngineCode} aria-label="Engine">
-          <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
-            {engines.map((e) => (
-              <Radio.Card key={e.code} value={e.code} radius="md" p="sm" className="engine-card" data-checked={e.code === engineCode}>
-                <Group wrap="nowrap" align="flex-start" gap="sm">
-                  <Radio.Indicator mt={3} />
-                  <Stack gap={4}>
-                    <Group gap={6}>
-                      <Text fw={600} size="sm">{e.display_name}</Text>
-                      {e.online_workers > 0 ? (
-                        <Badge size="xs" color="teal" variant="light">{e.online_workers} online</Badge>
-                      ) : (
-                        <Badge size="xs" color="gray" variant="outline">no worker</Badge>
-                      )}
-                    </Group>
-                    <Text size="xs" c="dimmed">
-                      {e.max_input_images === 1 ? "1 picture" : `1–${e.max_input_images} pictures`}
-                      {e.min_vram_gb ? ` · ${e.min_vram_gb} GB GPU` : " · no GPU"}
-                    </Text>
-                    {e.notes && <Text size="xs">{e.notes}</Text>}
-                  </Stack>
-                </Group>
-              </Radio.Card>
-            ))}
-          </SimpleGrid>
-        </Radio.Group>
-        {engine && engine.online_workers === 0 && (
-          <Alert color="yellow" variant="light" icon={<IconInfoCircle aria-hidden />}>
-            No {engine.display_name} worker is online. You can still queue the job: it waits and starts when one connects.
-          </Alert>
-        )}
-      </Stack>
-
-      <Stack gap="xs">
-        <Group justify="space-between" align="baseline">
-          <Title order={4}>2. Pictures</Title>
-          {engine && (
-            <Text size="sm" c={picked.length ? undefined : "red"} aria-live="polite">
-              {picked.length} of {engine.max_input_images === 1 ? "1" : `up to ${engine.max_input_images}`} chosen
-            </Text>
-          )}
-        </Group>
+        <Group justify="space-between" align="baseline"><Title order={4}>Pictures</Title><Text size="sm" aria-live="polite">{picked.length} of up to {flat ? 1 : MOST}</Text></Group>
         <Text size="sm" c="dimmed">
-          Choose a clear photo of the product on its own, ideally from the front. Room scenes (walls, rugs, plants)
-          get built into the model.{engine && engine.max_input_images > 1 && " Several views help the engine with the sides it cannot see."}
+          {flat ? "Straight from the front, the whole of it." : "The first is the main one: the product whole, from the front corner. Add others only when they show the same product in the same colour, from other sides. No room, no people."}
         </Text>
-        {p.images.length === 0 ? (
-          <Alert color="red" icon={<IconAlertTriangle aria-hidden />}>This product has no pictures.</Alert>
+        {usable.length === 0 ? (
+          <Alert color="orange" icon={<IconInfoCircle aria-hidden />}>
+            <Group justify="space-between"><Text size="sm">No pictures are here yet.</Text>
+              <Group gap="xs">{!p.own && <Button size="xs" loading={act.isPending} onClick={() => act.mutate({ run: () => api.fetchPictures(p.id), done: "Fetching the store's pictures" })}>Fetch the store's</Button>}
+                <Button size="xs" variant="default" component={Link} to={`/products/${p.id}?tab=pictures`}>Bring your own</Button></Group></Group>
+          </Alert>
         ) : (
           <SimpleGrid cols={{ base: 3, sm: 4, lg: 6 }} spacing="sm">
-            {p.images.map((img, i) => {
-              const order = picked.indexOf(img.id);
+            {usable.map((x, i) => {
+              const order = picked.indexOf(x.id);
               return (
-                <Stack key={img.id} gap={4}>
+                <Stack key={x.id} gap={4}>
                   <div style={{ position: "relative" }}>
-                    <button
-                      type="button"
-                      className="picture-option"
-                      aria-pressed={order >= 0}
-                      aria-label={`Picture ${i + 1}${img.is_primary ? ", the store's main picture" : ""}${order >= 0 ? `, chosen as number ${order + 1}` : ""}`}
-                      onClick={() => togglePicture(img.id)}
-                    >
-                      <img src={sizedImage(img.source_url, 360) ?? undefined} alt="" loading="lazy" referrerPolicy="no-referrer" />
+                    <button type="button" className={`picture-option ${x.cutout_url ? "checker" : ""}`} aria-pressed={order >= 0} disabled={order < 0 && !flat && picked.length >= MOST} onClick={() => toggle(x.id)}
+                      aria-label={`Picture ${i + 1}${x.mark === "main" ? ", main" : ""}${order >= 0 ? `, chosen as number ${order + 1}` : ""}`}>
+                      <img src={small(x.cutout_url ?? x.original_url, 400) ?? sizedImage(x.source_url, 360) ?? undefined} alt="" loading="lazy" referrerPolicy="no-referrer" />
                       {order >= 0 && <span className="picture-order" aria-hidden>{order + 1}</span>}
                     </button>
-                    <ActionIcon
-                      variant="default" size="sm" pos="absolute" top={6} right={6}
-                      onClick={() => setZoom(img.source_url)}
-                      aria-label={`Enlarge picture ${i + 1}`}
-                    >
-                      <IconZoomIn size={14} />
-                    </ActionIcon>
                   </div>
-                  {img.is_primary && <Text size="xs" c="dimmed" ta="center">Store's main picture</Text>}
+                  <Text size="xs" ta="center" c="dimmed">{x.mark === "main" ? "Main" : x.mark === "side" ? "Other side" : ""}{x.ai_mark ? " AI picture" : ""}</Text>
                 </Stack>
               );
             })}
           </SimpleGrid>
         )}
-        {limitNote && <Text size="sm" c="orange" aria-live="polite">{limitNote}</Text>}
+        {usable.filter((x) => picked.includes(x.id)).flatMap((x) => x.problems).filter((t, i, all) => all.indexOf(t) === i && t !== "No cut-out yet.").map((t) => <Text key={t} size="sm" c="orange">{t}</Text>)}
       </Stack>
 
+      {!flat && (
+        <Group align="flex-start" gap="xl">
+          <Stack gap={4}><Text size="sm" fw={600}>Quality</Text>
+            <SegmentedControl value={quality} onChange={(v) => setQuality(v as Quality)} aria-label="Quality" data={[{ value: "fast", label: "Fast" }, { value: "normal", label: "Normal" }, { value: "best", label: "Best" }]} /></Stack>
+          <Stack gap={4}><Text size="sm" fw={600}>Tries</Text>
+            <SegmentedControl value={tries} onChange={setTries} aria-label="Tries" data={["1", "2", "3", "4"]} /></Stack>
+          {several && oneOnly && (
+            <Stack gap={4}><Text size="sm" fw={600}>Several pictures</Text>
+              <SegmentedControl value={howSeveral} onChange={setWay} aria-label="How several pictures are used" data={[{ value: "cycle", label: "In turn" }, { value: "route", label: "Best view for each part" }]} />
+              <Text size="xs" c="dimmed">Both are new: compare the result with one picture.</Text></Stack>
+          )}
+        </Group>
+      )}
+
       <Accordion variant="contained" radius="md">
-        <Accordion.Item value="advanced">
-          <Accordion.Control>Advanced settings</Accordion.Control>
-          <Accordion.Panel>
-            <Stack gap="sm">
-              <Textarea
-                label="Engine settings (JSON)"
-                description="Defaults for this engine are filled in. Change the seed to get a different result."
-                autosize
-                minRows={3}
-                ff="monospace"
-                value={paramsText}
-                onChange={(e) => setParamsText(e.currentTarget.value)}
-                error={params.error}
-              />
-              <NumberInput
-                label="Priority"
-                description="Higher runs first. Jobs with the same priority run oldest first."
-                min={-100}
-                max={100}
-                value={priority}
-                onChange={setPriority}
-                w={220}
-              />
-            </Stack>
-          </Accordion.Panel>
+        <Accordion.Item value="more"><Accordion.Control>More</Accordion.Control>
+          <Accordion.Panel><Stack gap="sm">
+            <Select label="Engine" value={engineCode} onChange={setEngineCode} allowDeselect={false} data={engines.map((e) => ({ value: e.code, label: `${e.display_name}${e.online_workers ? " (online)" : ""}` }))} description={engine?.notes} />
+            <Textarea label="Raw settings (JSON)" description={`They win over the quality. The engine's own: ${JSON.stringify(engine?.default_params ?? {})}`} autosize minRows={2} ff="monospace" value={paramsText} onChange={(e) => setParamsText(e.currentTarget.value)} error={params.error} placeholder={'{"seed": 7}'} />
+            <NumberInput label="Priority" description="Higher runs first" min={-100} max={100} value={priority} onChange={setPriority} w={160} />
+          </Stack></Accordion.Panel>
         </Accordion.Item>
       </Accordion>
 
-      <Stack gap={6}>
-        <Group>
-          <Button
-            size="md"
-            leftSection={<IconPlayerPlay size={18} aria-hidden />}
-            onClick={() => create.mutate()}
-            loading={create.isPending}
-            disabled={!!blocked}
-          >
-            Generate 3D model
-          </Button>
-          {create.isPending && <Text size="sm" c="dimmed">Copying the pictures from the store…</Text>}
-          {blocked && !create.isPending && <Text size="sm" c="dimmed">{blocked}</Text>}
-        </Group>
-        {create.error && (
-          <Alert color="red" icon={<IconAlertTriangle aria-hidden />} title="The job was not queued">
-            {(create.error as Error).message}
-          </Alert>
-        )}
-      </Stack>
+      <Group>
+        <Button size="md" leftSection={<IconPlayerPlay size={18} aria-hidden />} onClick={make} loading={act.isPending} disabled={!!blocked}>{flat ? "Build it" : "Make the model"}</Button>
+        <Text size="sm" c="dimmed" style={{ flex: "1 1 200px" }}>
+          {blocked ?? [
+            !flat && uncut > 0 && `The background is removed first, about ${35 * uncut} seconds.`,
+            !flat && (seconds ? `Then about ${duration(seconds)}, from ${known!.jobs} finished job(s).` : "How long it takes is not known yet for this quality."),
+            !flat && engine?.online_workers === 0 && "The GPU computer is offline: the job waits for it.",
+          ].filter(Boolean).join(" ")}
+        </Text>
+      </Group>
 
-      {(p.jobs.length > 0 || latest) && (
-        <Grid gutter="lg">
-          <Grid.Col span={{ base: 12, lg: 7 }}>
-            <Stack gap="xs">
-              <Title order={4}>Latest model</Title>
-              {latest ? (
-                <ModelReview asset={latest} productId={p.id} />
-              ) : (
-                <Text size="sm" c="dimmed">The model appears here when a job finishes.</Text>
-              )}
-            </Stack>
-          </Grid.Col>
-          <Grid.Col span={{ base: 12, lg: 5 }}>
-            <Stack gap="xs">
-              <Title order={4}>Jobs for this product</Title>
-              {p.jobs.map((job) => <JobCard key={job.id} job={job} />)}
-            </Stack>
-          </Grid.Col>
-        </Grid>
+      {p.assets.some((a) => a.status === "in_review") && (
+        <Alert color="teal" icon={<IconInfoCircle aria-hidden />}><Group justify="space-between"><Text size="sm">A model of this product waits for you.</Text><Button size="xs" component={Link} to={`/review/${p.id}`}>Review it</Button></Group></Alert>
       )}
-
-      <Modal opened={zoom !== null} onClose={() => setZoom(null)} size="xl" title="Picture" centered>
-        {zoom && <Image src={sizedImage(zoom, 1400)} alt={p.title} fit="contain" mah="75vh" bg="white" referrerPolicy="no-referrer" />}
-      </Modal>
-      <ProductDrawer productId={showDetails ? p.id : null} onClose={() => setShowDetails(false)} />
+      {p.jobs.length > 0 && <Stack gap="xs"><Group gap="xs"><Title order={4}>Jobs</Title><Badge variant="light" color="gray">{p.jobs.length}</Badge></Group>{p.jobs.slice(0, 5).map((job) => <JobCard key={job.id} job={job} />)}</Stack>}
     </Stack>
   );
 }

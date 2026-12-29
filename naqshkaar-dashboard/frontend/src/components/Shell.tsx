@@ -1,7 +1,8 @@
 import {
-  ActionIcon, AppShell, Badge, Box, Button, Group, Menu, Popover, Stack, Text, Tooltip,
+  ActionIcon, AppShell, Badge, Box, Burger, Button, Drawer, Group, Menu, Popover, Stack, Text, Tooltip,
   useComputedColorScheme, useMantineColorScheme,
 } from "@mantine/core";
+import { useDisclosure } from "@mantine/hooks";
 import { IconCube, IconLogout, IconMoon, IconServer, IconSun, IconUser } from "../icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -9,53 +10,57 @@ import { Link, useLocation } from "react-router-dom";
 
 import { api } from "../api";
 import { relativeTime } from "../format";
+import TasksButton from "./Tasks";
 
 const NAV = [
-  { to: "/flow", label: "Flow" },
+  { to: "/home", label: "Home" },
+  { to: "/products", label: "Products" },
   { to: "/review", label: "Review" },
-  { to: "/catalogue", label: "Catalogue" },
   { to: "/generate", label: "Generate 3D" },
   { to: "/jobs", label: "Jobs" },
   { to: "/publish", label: "Publish" },
+  { to: "/stores", label: "Stores" },
+  { to: "/settings", label: "Settings" },
 ];
 
-export default function Shell({ userName, children }: { userName: string; children: ReactNode }) {
+function Navigation({ onGo, vertical = false }: { onGo?: () => void; vertical?: boolean }) {
   const { pathname } = useLocation();
+  return NAV.map((item) => {
+    const active = pathname.startsWith(item.to);
+    return (
+      <Button key={item.to} component={Link} to={item.to} onClick={onGo} variant={active ? "light" : "subtle"} color={active ? undefined : "gray"}
+        aria-current={active ? "page" : undefined} size={vertical ? "md" : "compact-md"} justify={vertical ? "flex-start" : undefined} px={vertical ? "md" : 8}>
+        {item.label}
+      </Button>
+    );
+  });
+}
+
+export default function Shell({ userName, children }: { userName: string; children: ReactNode }) {
+  const [open, menu] = useDisclosure(false);
   return (
-    <AppShell header={{ height: 60 }} padding="md">
+    <AppShell header={{ height: 60 }} padding={{ base: "sm", sm: "md" }}>
       <AppShell.Header>
-        <Group h="100%" px="md" justify="space-between" wrap="nowrap">
-          <Group gap="lg" wrap="nowrap">
+        <Group h="100%" px={{ base: "sm", sm: "md" }} justify="space-between" wrap="nowrap" gap="xs">
+          <Group gap="md" wrap="nowrap" style={{ minWidth: 0 }}>
+            <Burger opened={open} onClick={menu.toggle} hiddenFrom="lg" size="sm" aria-label="Menu" />
             <Group gap={8} wrap="nowrap">
               <IconCube size={26} stroke={1.6} color="var(--mantine-primary-color-filled)" aria-hidden />
-              <Text fw={700} visibleFrom="sm">Naqshkaar 3D Studio</Text>
+              <Text fw={700} className="wide-only" style={{ whiteSpace: "nowrap" }}>Naqshkaar 3D</Text>
             </Group>
-            <Group gap={4} component="nav" aria-label="Main">
-              {NAV.map((item) => {
-                const active = pathname.startsWith(item.to);
-                return (
-                  <Button
-                    key={item.to}
-                    component={Link}
-                    to={item.to}
-                    variant={active ? "light" : "subtle"}
-                    color={active ? undefined : "gray"}
-                    aria-current={active ? "page" : undefined}
-                    size="compact-md"
-                  >
-                    {item.label}
-                  </Button>
-                );
-              })}
-            </Group>
+            <Group gap={2} component="nav" aria-label="Main" visibleFrom="lg" wrap="nowrap"><Navigation /></Group>
           </Group>
-          <Group gap="xs" wrap="nowrap">
+          <Group gap={4} wrap="nowrap">
+            <TasksButton />
             <WorkerStatus />
             <ColorSchemeToggle />
             <UserMenu name={userName} />
           </Group>
         </Group>
       </AppShell.Header>
+      <Drawer opened={open} onClose={menu.close} size="min(300px, 80vw)" title={<Text fw={700}>Naqshkaar 3D</Text>} hiddenFrom="lg">
+        <Stack gap={4} component="nav" aria-label="Main"><Navigation vertical onGo={menu.close} /></Stack>
+      </Drawer>
       <AppShell.Main>{children}</AppShell.Main>
     </AppShell>
   );
@@ -76,7 +81,7 @@ function WorkerStatus() {
           leftSection={<IconServer size={16} aria-hidden />}
           aria-label={online ? `${workers.length} GPU worker(s) online` : "No GPU worker online"}
         >
-          <Box component="span" visibleFrom="sm">
+          <Box component="span" className="wide-only">
             {stats.isPending ? "Workers…" : online ? `${workers.length} worker${workers.length > 1 ? "s" : ""} online` : "No worker online"}
           </Box>
         </Button>

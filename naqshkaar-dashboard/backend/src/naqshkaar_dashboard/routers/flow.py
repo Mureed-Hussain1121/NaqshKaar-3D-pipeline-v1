@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse
-from PIL import Image
+from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -114,13 +115,22 @@ def product_pictures(product_id: int, db: Session = Depends(get_db)):
 
 @router.get("/pictures/{picture_id}/{which}")
 def picture_file(
-    picture_id: int, which: str, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)
-):
+    picture_id: int, which: str, px: int | None = Query(default=None, ge=32, le=1600, description="at most this large, for a list"),
+    db: Session = Depends(get_db), storage: Storage = Depends(storage_dep),
+):  # fmt: skip
     picture = _picture(db, picture_id)
     paths = {"original": picture.stored_path, "cutout": picture.cutout_path, "mask": picture.mask_path}
     path = paths.get(which)
     if not path or not storage.exists(path):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not there yet")
+    if px is not None:  # the originals have up to 60 megapixels
+        with Image.open(storage.path(path)) as img:
+            img.draft("RGB", (px * 2, px * 2))
+            small = ImageOps.exif_transpose(img)
+            small.thumbnail((px, px))
+            buffer = io.BytesIO()
+            small.convert("RGBA" if which == "cutout" else "RGB").save(buffer, "WEBP", quality=82, method=2)
+        return Response(buffer.getvalue(), media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
     # The name of the file is its content's checksum, so a browser may keep it; nosniff: it is the store's file.
     kind = "image/png"
     if which == "original":

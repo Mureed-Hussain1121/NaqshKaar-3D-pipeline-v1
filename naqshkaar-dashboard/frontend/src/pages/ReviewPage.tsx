@@ -1,17 +1,18 @@
 // One page to review models quickly: photo, cut-out, the model in the app's light with its size box, every candidate,
-// and one key for each decision. Products that only need a look at their cut-out come after the finished models.
-import { Alert, Anchor, Badge, Button, Checkbox, Group, List, Modal, Paper, SegmentedControl, Skeleton, Stack, Text, Textarea, Title, Tooltip } from "@mantine/core";
+// and one key for each decision. What the checks found are notes: the person decides. The model can be seen as it was
+// generated and as the app gets it, and two tries side by side.
+import { Alert, Anchor, Badge, Button, Checkbox, Group, List, Modal, Paper, SegmentedControl, Select, Skeleton, Stack, Text, Textarea, Title, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { api } from "../api";
 import CutoutEditor from "../components/CutoutEditor";
 import { LazyModelStage } from "../components/LazyModelViewer";
 import PhotoComparison from "../components/PhotoComparison";
-import { ASSET_STATUS, explainReason, formatBytes, formatPrice, formatSize, sizedImage } from "../format";
-import { IconAlertTriangle, IconCheck, IconKeyboard, IconRefresh, IconRotateClockwise, IconX } from "../icons";
+import { ASSET_STATUS, explainReason, formatBytes, formatPrice, formatSize, sizedImage, small } from "../format";
+import { IconAlertTriangle, IconCheck, IconDownload, IconKeyboard, IconRefresh, IconRotateClockwise, IconTrash, IconX } from "../icons";
 import { actionFor, KEYS } from "../reviewKeys";
 import type { Asset, Check, ReviewItem, SetAnswer } from "../types";
 
@@ -25,6 +26,7 @@ const SET_ANSWERS: [SetAnswer, string][] = [
   ["main_part", "The cut-out shows only the main piece"],
   ["whole_set", "The size covers the whole set"],
 ];
+const tryName = (a: Asset) => (a.uploaded_by ? "Uploaded" : `Try ${a.candidate + 1}`) + (a.job_id ? ` (${a.job_id.slice(0, 4)})` : "");
 const ORDER = { fail: 0, warn: 1, pass: 2, pending: 3 } as const;
 
 function Checks({ checks }: { checks: Check[] }) {
@@ -34,11 +36,11 @@ function Checks({ checks }: { checks: Check[] }) {
   return (
     <Stack gap={4}>
       {(all ? shown : loud).map((c) => (
-        <Text key={c.code} size="sm" c={c.outcome === "fail" ? "red" : c.outcome === "warn" ? "orange" : undefined}>
-          <b>{c.outcome === "fail" ? "Failed: " : c.outcome === "warn" ? "Look: " : ""}{c.label}</b> {c.message}
+        <Text key={c.code} size="sm" c={c.outcome === "fail" && c.required ? "red" : c.outcome === "pass" ? undefined : "orange"}>
+          {c.outcome === "pass" ? <><b>{c.label}</b> {c.message}</> : c.message || c.label}
         </Text>
       ))}
-      {loud.length === 0 && <Text size="sm" c="teal">All {shown.length} checks passed.</Text>}
+      {loud.length === 0 && <Text size="sm" c="teal">Nothing stands out: {shown.length} checks are fine.</Text>}
       <Anchor component="button" type="button" size="xs" onClick={() => setAll(!all)}>{all ? "Show less" : `Show all ${shown.length} checks`}</Anchor>
     </Stack>
   );
@@ -63,6 +65,8 @@ function Numbers({ a }: { a: Asset }) {
 
 export default function ReviewPage() {
   const { productId } = useParams();
+  const [search] = useSearchParams();
+  const onlyPictures = search.get("only") === "pictures";
   const only = productId ? Number(productId) : null;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -71,7 +75,7 @@ export default function ReviewPage() {
     queryFn: () => (only ? api.reviewOne(only) : api.reviewList(false)),
     refetchInterval: 15_000,
   });
-  const items = useMemo(() => list.data?.items ?? [], [list.data]);
+  const items = useMemo(() => (list.data?.items ?? []).filter((i) => !onlyPictures || i.step.stage !== "generated"), [list.data, onlyPictures]);
   const reasons = Object.entries(list.data?.reject_reasons ?? {});
 
   const [currentId, setCurrentId] = useState<number | null>(null);
@@ -83,6 +87,9 @@ export default function ReviewPage() {
   const [box, setBox] = useState(true);
   const [asPhoto, setAsPhoto] = useState(false); // the 3D view from where the photo was taken
   const [side, setSide] = useState<"photo" | "cutout">("cutout");
+  const [version, setVersion] = useState<"app" | "original">("app"); // the file the app loads, or the model as generated
+  const [beside, setBeside] = useState<string | null>(null); // another try, next to this one
+  const [asking, setAsking] = useState<{ stretchOk: boolean } | null>(null); // "Approve anyway?"
   const [rejecting, setRejecting] = useState(false);
   const [note, setNote] = useState("");
   const [editing, setEditing] = useState(false);
@@ -109,6 +116,8 @@ export default function ReviewPage() {
     setCurrentId(next?.product.id ?? null);
     setCandidateId(null);
     setCompare(false);
+    setBeside(null);
+    setAsking(null);
     setRejecting(false);
     setNote("");
   };
@@ -126,7 +135,7 @@ export default function ReviewPage() {
   }, [index, away.data, checking, only, queryClient]);
 
   const refresh = () => {
-    for (const key of [["review"], ["flow"], ["products"], ["product"], ["stats"], ["publish"], ["jobs"]]) {
+    for (const key of [["review"], ["flow"], ["home"], ["products"], ["product"], ["stats"], ["publish"], ["jobs"], ["tasks"]]) {
       void queryClient.invalidateQueries({ queryKey: key });
     }
   };
@@ -152,25 +161,31 @@ export default function ReviewPage() {
   // confirmed for this model as it stands now: turning or checking it again asks anew
   const standing = asset ? `${asset.id} ${asset.checked_at}` : null;
   const frontOk = standing !== null && frontOf === standing;
-  const approve = (stretchOk: boolean) => {
+  const fromAi = !!item?.pictures.find((p) => p.id === asset?.picture_id)?.problems.some((t) => t.includes("AI")) && !!item?.pictures.find((p) => p.id === asset?.picture_id)?.ai_mark;
+  const approve = (stretchOk: boolean, sure = false) => {
     if (!asset || !canApprove) return;
     if (!frontOk) {
       notifications.show({ color: "orange", message: "Does its front face the pink “front” label? Confirm that first (F), or turn it (T, Y)." });
       return;
     }
-    act.mutate({ run: () => api.review(asset.id, "approve", { stretch_ok: stretchOk, front_ok: true }), done: "Approved", leave: true });
+    if (!sure && (asset.notes.length > 0 || fromAi)) {
+      setAsking({ stretchOk }); // the notes are shown once; the server keeps who approved it with them
+      return;
+    }
+    setAsking(null);
+    act.mutate({ run: () => api.review(asset.id, "approve", { stretch_ok: stretchOk, front_ok: true, notes_ok: sure, product_ok: sure && fromAi }), done: "Approved", leave: true });
   };
   const reject = (reason: string) => {
     if (!asset || !item) return;
     // the other candidates of this try stay: the next best one is shown
     const others = item.candidates.some((c) => c.id !== asset.id && c.status === "in_review");
-    act.mutate({ run: () => api.review(asset.id, "reject", { reason, note: note || undefined }), done: "Rejected", leave: !others });
+    act.mutate({ run: () => api.review(asset.id, "reject", { reason, note: note || undefined }), done: "Sent back", leave: !others });
     setRejecting(false);
     setCandidateId(null);
   };
   const turn = (degrees: number) => asset && act.mutate({ run: () => api.turn(asset.id, degrees), done: `Turned ${degrees}°; it is checked again` });
   const regenerate = () =>
-    item && act.mutate({ run: () => api.regenerate(item.product.id, picture ? { picture_id: picture.id } : {}), done: item.is_flat ? "Built again" : "A new job is queued", leave: !item.is_flat });
+    item && act.mutate({ run: () => api.regenerate(item.product.id, picture ? { picture_id: picture.id } : {}), done: item.is_flat ? "Built again" : picture?.cutout_url ? "A new job is queued" : "Removing the background first, about 35 seconds", leave: !item.is_flat });
 
   const keys = (e: KeyboardEvent) => {
     const typing = e.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
@@ -178,7 +193,7 @@ export default function ReviewPage() {
     const onButton = e.key === "Enter" && e.target instanceof HTMLElement && /^(BUTTON|A)$/.test(e.target.tagName);
     const action = actionFor(e.key, {
       choosingReason: rejecting, comparing: compare, needsStretchLook: !!asset?.needs_stretch_look && canApprove,
-      busy: (typing && e.key !== "Escape") || onButton || editing || help || act.isPending || !item,
+      busy: (typing && e.key !== "Escape") || onButton || editing || help || !!asking || act.isPending || !item,
     }, e.ctrlKey || e.metaKey || e.altKey);
     if (!action) return;
     e.preventDefault();
@@ -220,18 +235,19 @@ export default function ReviewPage() {
       <Stack align="flex-start">
         <Title order={2}>Nothing to review</Title>
         <Text c="dimmed">New models appear here as soon as they are checked.</Text>
-        <Button component={Link} to="/flow" variant="default">Open the flow</Button>
+        <Button component={Link} to="/home" variant="default">Home</Button>
       </Stack>
     );
   }
 
   const p = item.product;
-  const url = asset?.web_file_url ?? asset?.file_url;
+  const url = version === "app" ? asset?.web_file_url ?? asset?.file_url : asset?.file_url;
+  const other = item.candidates.find((c) => c.id === beside && c.id !== asset?.id);
   return (
     <Stack gap="sm">
       <Group justify="space-between" align="flex-start">
         <div>
-          <Title order={3} ref={heading} tabIndex={-1}>{p.title}</Title>
+          <Title order={3} ref={heading} tabIndex={-1}><Anchor component={Link} to={`/products/${p.id}`} inherit c="inherit">{p.title}</Anchor></Title>
           <Text size="sm" c="dimmed">
             {formatSize(p.dimensions)} · {formatPrice(p.price, p.currency)}{p.material && ` · ${p.material}`}{p.color && ` · ${p.color}`} ·{" "}
             <Anchor href={p.product_url} target="_blank" rel="noopener noreferrer" size="sm">store page</Anchor>
@@ -257,7 +273,7 @@ export default function ReviewPage() {
           <div className={`photo ${side === "cutout" ? "checker" : ""}`}>
             {picture ? (
               <img alt={side === "cutout" ? "The product cut out of the photo" : "The store's photo"}
-                src={(side === "cutout" ? picture.cutout_url : null) ?? picture.original_url ?? sizedImage(picture.source_url, 800) ?? ""} />
+                src={small((side === "cutout" ? picture.cutout_url : null) ?? picture.original_url, 1200) ?? sizedImage(picture.source_url, 800) ?? ""} />
             ) : <Text p="md" size="sm" c="dimmed">No picture yet.</Text>}
           </div>
           {picture?.ai_mark && (
@@ -285,7 +301,7 @@ export default function ReviewPage() {
                 <button type="button" className="thumb-button" aria-pressed={x.chosen} disabled={!!x.error || act.isPending}
                   aria-label={`Use this picture (score ${x.score ?? 0})`}
                   onClick={() => !x.chosen && act.mutate({ run: () => api.choosePicture(x.id), done: "Picture chosen. Regenerate to use it." })}>
-                  <img src={x.cutout_url ?? sizedImage(x.source_url, 128) ?? ""} alt="" loading="lazy" />
+                  <img src={small(x.cutout_url, 128) ?? sizedImage(x.source_url, 128) ?? ""} alt="" loading="lazy" />
                 </button>
               </Tooltip>
             ))}
@@ -293,6 +309,19 @@ export default function ReviewPage() {
         </Stack>
 
         <Stack gap="xs">
+          {asset && url && !compare && (
+            <Group gap="xs" justify="space-between">
+              <SegmentedControl size="xs" value={version} onChange={(v) => setVersion(v as "app" | "original")} aria-label="Which file"
+                data={[{ value: "app", label: "App version" }, { value: "original", label: "Original" }]} />
+              {asset.metrics.web_colours && <Text size="xs" c="dimmed">Colours differ by {asset.metrics.web_colours.mean} (1 is just visible)</Text>}
+            </Group>
+          )}
+          {asset && !asset.web_is_current && !checking && (
+            <Alert color="orange" p="xs" icon={<IconAlertTriangle aria-hidden />}>
+              <Group justify="space-between" gap="xs"><Text size="sm" style={{ flex: "1 1 220px" }}>{asset.web_file_url ? "An older tool made the app version: its colours may be wrong." : "There is no app version yet."}</Text>
+                <Button size="xs" loading={act.isPending} onClick={() => act.mutate({ run: () => api.remakeLight([asset.id]), done: "Making the app version again, about 16 seconds" })}>Make the app version again</Button></Group>
+            </Alert>
+          )}
           {!asset || !url ? (
             <Paper withBorder p="xl"><Text c="dimmed">No model yet. Put the picture right first; the model is made from it.</Text></Paper>
           ) : compare && asset.metrics.correction ? (
@@ -306,6 +335,15 @@ export default function ReviewPage() {
                 <Text size="xs" ta="center">Fitted to the listed size (×{asset.distortion?.toFixed(3)})</Text>
               </div>
             </Group>
+          ) : other ? (
+            <div className="side-by-side">
+              {[asset, other].map((c) => (
+                <div key={c.id}>
+                  <LazyModelStage url={(version === "app" ? c.web_file_url : null) ?? c.file_url} target={c.target_dimensions_cm} showBox={box} height={360} label={`Try ${c.candidate + 1}`} />
+                  <Group justify="center" gap="xs" mt={4}><Text size="xs">{tryName(c)} · score {c.metrics.score ?? 0}</Text>{c.id !== asset.id && <Button size="compact-xs" variant="light" onClick={() => { setCandidateId(c.id); setBeside(asset.id); }}>Take this one</Button>}</Group>
+                </div>
+              ))}
+            </div>
           ) : (
             <LazyModelStage url={url} target={asset.target_dimensions_cm} showBox={box && !asPhoto} height={440} from={asPhoto ? asset.photo_match : null} />
           )}
@@ -321,13 +359,15 @@ export default function ReviewPage() {
               {item.candidates.map((c) => (
                 <Button key={c.id} size="compact-sm" variant={c.id === asset?.id ? "filled" : "default"} aria-pressed={c.id === asset?.id}
                   color={c.status === "needs_correction" || c.status === "rejected" ? "orange" : undefined} onClick={() => setCandidateId(c.id)}>
-                  Candidate {c.candidate + 1} · {c.metrics.score ?? 0}
+                  {tryName(c)} · {c.metrics.score ?? 0}
                 </Button>
               ))}
+              {!compare && <Select size="xs" w={190} clearable placeholder="Put another try beside it" aria-label="Another try beside it" value={other?.id ?? null} onChange={setBeside}
+                data={item.candidates.filter((c) => c.id !== asset?.id).map((c) => ({ value: c.id, label: tryName(c) }))} />}
             </Group>
           )}
           {asset && <Numbers a={asset} />}
-          {asset && <Text size="xs" c="dimmed">In the app's own light. {asset.web_file_url ? "This is the file the app will load." : "The light file is not made yet."}</Text>}
+          {asset && <Text size="xs" c="dimmed">In the app's own light. {version === "original" ? "This is the model as it was generated, fitted to the listed size." : asset.shown_as_a_box ? "The app will show a box: this file keeps the model's own proportions." : asset.web_file_url ? "This is the file the app will load." : ""}</Text>}
         </Stack>
 
         <Stack gap="sm">
@@ -335,9 +375,14 @@ export default function ReviewPage() {
             <>
               <Group gap="xs">
                 <Badge variant="light" size="lg" color={ASSET_STATUS[asset.status]?.color}>{ASSET_STATUS[asset.status]?.label}</Badge>
-                {asset.engine && <Badge variant="outline" color="gray">{asset.engine}</Badge>}
+                {asset.engine && <Badge variant="outline" color="gray">{asset.uploaded_by ? `uploaded by ${asset.uploaded_by}` : asset.engine}</Badge>}
               </Group>
               <Checks checks={asset.checks} />
+              {asset.photo_match?.elsewhere != null && !checking && (
+                <Button color="orange" variant="light" leftSection={<IconRotateClockwise size={16} aria-hidden />} disabled={act.isPending} onClick={() => turn(Math.abs(asset.photo_match!.elsewhere!) > 120 ? 180 : 90)}>
+                  {Math.abs(asset.photo_match.elsewhere) > 120 ? "Turn it around" : "Turn it"}
+                </Button>
+              )}
               {asset.needs_stretch_look && canApprove && !compare && (
                 <Button color="orange" variant="light" onClick={() => setCompare(true)}>Compare both shapes first</Button>
               )}
@@ -354,15 +399,19 @@ export default function ReviewPage() {
               {canApprove && <List size="xs" c="dimmed" spacing={2}>{APPROVING_MEANS.map((m) => <List.Item key={m}>{m}</List.Item>)}</List>}
               <Group gap="xs">
                 {["in_review", "needs_correction", "approved", "stale"].includes(asset.status) && (
-                  <Button variant="light" color="red" leftSection={<IconX size={16} aria-hidden />} onClick={() => setRejecting(true)}>Reject</Button>
+                  <Button variant="light" color="red" leftSection={<IconX size={16} aria-hidden />} onClick={() => setRejecting(true)}>Send back</Button>
                 )}
                 <Button variant="default" leftSection={<IconRotateClockwise size={16} aria-hidden />} disabled={act.isPending} onClick={() => turn(90)}>Turn</Button>
+                <Button variant="default" component="a" href={asset.file_url} download leftSection={<IconDownload size={16} aria-hidden />}>GLB</Button>
+                <Button variant="subtle" color="red" leftSection={<IconTrash size={16} aria-hidden />} disabled={act.isPending} onClick={() => act.mutate({ run: () => api.toBin("model", asset.id), done: "In the bin for 30 days", leave: item.candidates.length < 2 })}>Delete</Button>
               </Group>
+              {asset.approved_with && <Text size="xs" c="dimmed">Approved by {asset.approved_with.by} with {asset.approved_with.notes.length} note(s).</Text>}
             </>
           )}
-          <Button variant="default" leftSection={<IconRefresh size={16} aria-hidden />} disabled={act.isPending || !picture?.cutout_url} onClick={regenerate}>
-            {item.is_flat ? "Build it again" : asset ? "Regenerate" : "Make a model from this picture"}
+          <Button variant="default" leftSection={<IconRefresh size={16} aria-hidden />} disabled={act.isPending || !picture} onClick={regenerate}>
+            {item.is_flat ? "Build it again" : asset ? "Make it again" : "Make a model from this picture"}
           </Button>
+          {!item.is_flat && <Button variant="subtle" component={Link} to={`/generate/${p.id}`}>With other pictures…</Button>}
           {p.review_reasons.length > 0 && p.review_reasons.map((r) => {
             const text = explainReason(r, p.id);
             return <Text key={r} size="xs" c="orange">{text.label}: {text.help}</Text>;
@@ -377,6 +426,16 @@ export default function ReviewPage() {
           ))}
           <Textarea label="A note (optional)" value={note} onChange={(e) => setNote(e.currentTarget.value)} autosize minRows={1} />
         </Stack>
+      </Modal>
+      <Modal opened={!!asking && !!asset} onClose={() => setAsking(null)} title="Approve anyway?" centered>
+        {asset && (
+          <Stack>
+            {fromAi && <Alert color="orange" icon={<IconAlertTriangle aria-hidden />} title="Is it exactly this product?">An AI made the picture this model comes from: it may show something nobody sells. Compare it with the store's page.</Alert>}
+            {asset.notes.length > 0 && <List size="sm" spacing={6}>{asset.notes.map((n) => <List.Item key={n.code}>{n.message || n.label}</List.Item>)}</List>}
+            <Group justify="flex-end"><Button variant="default" onClick={() => setAsking(null)} data-autofocus>Not yet</Button>
+              <Button color="teal" loading={act.isPending} onClick={() => approve(asking!.stretchOk, true)}>{fromAi ? "Yes, exactly this product: approve" : "Approve anyway"}</Button></Group>
+          </Stack>
+        )}
       </Modal>
       <Modal opened={help} onClose={() => setHelp(false)} title="Keys" centered>
         <Stack gap={6}>{KEYS.map(([k, what]) => <Group key={k} gap="sm" wrap="nowrap"><kbd style={{ minWidth: 48, textAlign: "center" }}>{k}</kbd><Text size="sm">{what}</Text></Group>)}</Stack>

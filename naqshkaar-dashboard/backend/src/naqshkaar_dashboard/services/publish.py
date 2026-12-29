@@ -230,11 +230,19 @@ def blockers(db: Session, storage: Storage, product_id: int) -> tuple[list[str],
     elif not light_is_current(asset):
         reasons.append("An older tool made the app version, and its colours may be wrong: press “Make the app version again”.")
     category = category_slug(db, product["category_id"])
-    reasons += [i.message for i in product_issues(product, category, pictures.all_of(db, product_id))]
+    reasons += [i.message for i in product_issues(product, category, _pictures(db, product_id))]
     why = product_photo(db, product_id)[2]
     if why:
         reasons.append(why)
     return reasons, asset, product
+
+
+def _pictures(db: Session, product_id: int) -> list[ProductPicture]:
+    """In the order a person put them in. Which is the best one is no question here, and answering it costs a look at
+    every product."""
+    return list(db.scalars(
+        select(ProductPicture).where(ProductPicture.product_id == product_id).order_by(ProductPicture.position, ProductPicture.id)
+    ))  # fmt: skip
 
 
 def product_photo(db: Session, product_id: int) -> tuple[ProductPicture | None, str | None, str | None]:
@@ -246,13 +254,13 @@ def product_photo(db: Session, product_id: int) -> tuple[ProductPicture | None, 
         return person, person.source_url, None
     c = scraper.product_images.c
     listed = db.execute(select(scraper.product_images).where(c.product_id == product_id).order_by(c.position)).all()
-    brought = next((p for p in pictures.all_of(db, product_id) if p.origin == "upload" and p.stored_path and not p.ai_mark
+    brought = next((p for p in _pictures(db, product_id) if p.origin == "upload" and p.stored_path and not p.ai_mark
                     and p.mark != "not_this"), None)  # fmt: skip
     if not listed and brought is not None:
         return brought, brought.source_url, None
     if not any(i.is_primary for i in listed):
         return person, person.source_url if person else None, None if person else "No main picture for the thumbnail."
-    ours = {p.source_url: p for p in pictures.all_of(db, product_id)}
+    ours = {p.source_url: p for p in _pictures(db, product_id)}
     real = [i for i in listed if not i.ai_mark and not (i.source_url in ours and ours[i.source_url].ai_mark)]
     main = next((i for i in real if i.is_primary), None)
     if main is not None:

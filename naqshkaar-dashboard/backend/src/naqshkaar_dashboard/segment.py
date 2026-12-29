@@ -121,7 +121,14 @@ def outline(key: str, img: Image.Image, points: list[tuple[float, float, bool]],
         found = dict(zip(names, _decoder.run(None, {i.name: given[i.name] for i in _decoder.get_inputs()}), strict=True))
     masks = found["pred_masks"].reshape(-1, *found["pred_masks"].shape[-2:])
     scores = found["iou_scores"].reshape(-1)
-    best = masks[int(scores.argmax())]
+    best = masks[_whole(masks, scores) if len(points) == 1 and box is None else int(scores.argmax())]
     # smooth edges: enlarge the scores, not the finished mask
     large = np.asarray(Image.fromarray(best.astype(np.float32), "F").resize(img.size, Image.Resampling.BILINEAR))
-    return Image.fromarray((255 / (1 + np.exp(-np.clip(large * 2, -30, 30)))).astype(np.uint8))
+    return Image.fromarray((255 / (1 + np.exp(-np.clip(large * 8, -30, 30)))).astype(np.uint8))
+
+
+def _whole(masks: np.ndarray, scores: np.ndarray) -> int:
+    """One click says little: the model answers with a part, a bigger part and the whole. A person who points at a side
+    table means the table, not its knob, so the largest answer that is nearly as sure as the best one is taken."""
+    sure = scores >= scores.max() - 0.25
+    return int(np.where(sure, (masks > 0).reshape(len(masks), -1).sum(axis=1), -1).argmax())

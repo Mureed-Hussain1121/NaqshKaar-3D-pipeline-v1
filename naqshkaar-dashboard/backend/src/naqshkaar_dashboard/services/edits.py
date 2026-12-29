@@ -314,9 +314,13 @@ def shown(db: Session, product_id: int) -> dict[str, Any]:
     for field, about in ((edit.about if edit else None) or {}).items():
         if field not in FIELDS:
             continue
-        now = _store_value(store, field)
-        fields[field] = {"by": about["by"], "at": about["at"], "store": now, "store_then": about.get("was"),
-                         "store_changed": now != about.get("was")}  # fmt: skip
+        now, then = _store_value(store, field), about.get("was")
+        changed = now != then
+        if field == "category":  # people read names, not numbers
+            c = scraper.categories.c
+            names = dict(db.execute(select(c.id, c.name).where(c.id.in_([i for i in (now, then) if i is not None]))).tuples().all())
+            now, then = names.get(now), names.get(then)
+        fields[field] = {"by": about["by"], "at": about["at"], "store": now, "store_then": then, "store_changed": changed}
     return {
         "version": edit.version if edit else 0, "own": is_own(product), "changed": fields,
         "updated_by": edit.updated_by if edit else None, "updated_at": history.plain(edit.updated_at) if edit else None,

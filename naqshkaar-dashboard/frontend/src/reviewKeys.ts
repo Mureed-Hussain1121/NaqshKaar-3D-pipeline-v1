@@ -16,10 +16,10 @@ export interface KeyState {
 
 export const KEYS: [string, string][] = [
   ["F", "Its front faces the “front” label (needed before approving)"],
-  ["A", "Approve (a stretched model is compared first, then Enter)"],
-  ["R", "Reject, then 1 to 8 for the reason"],
+  ["A", "Approve (a stretched model is compared first, then Enter; notes are shown once)"],
+  ["R", "Send back, then 1 to 8 for the reason"],
   ["T / Y", "Turn 90° / turn around"],
-  ["G", "Regenerate with a new seed"],
+  ["G", "Make it again"],
   ["← / →", "Previous / next candidate"],
   ["K / J", "Previous / next product"],
   ["S", "Compare the generated shape with the fitted one"],

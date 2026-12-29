@@ -347,14 +347,16 @@ def _photo_comparison(checks: Checks, db: Session, storage: Storage, asset: Asse
     asset.photo_match = found
 
     asset.metrics = {**asset.metrics, "photo_overlap": found["overlap"]}
-    if match.overlap < s.photo_match_warn:
+    if match.elsewhere is not None:  # said first: a sofa that shows its back to the room is worse than a loose outline
+        behind = abs(match.elsewhere) > 120
+        checks.add("photo_match", "warn",
+                   ("The photo fits it better from behind: it probably stands the wrong way round. Turn it around."
+                    if behind else "The photo fits it better from its side: is its front at the front label? Turn it if not."),
+                   match.overlap)  # fmt: skip
+    elif match.overlap < s.photo_match_warn:
         checks.add("photo_match", "warn",
                    f"Its outline covers only {match.overlap:.0%} of the photo's: compare them side by side. Something else may "
                    "be in the cut-out, or the shape is wrong.", match.overlap)  # fmt: skip
-    elif match.elsewhere is not None:
-        checks.add("photo_match", "warn",
-                   f"{match.overlap:.0%}, but another side of it fits the photo better: is its front at the front label?",
-                   match.overlap)  # fmt: skip
     else:
         checks.add("photo_match", "pass", f"The outlines cover each other by {match.overlap:.0%}.", match.overlap)
 

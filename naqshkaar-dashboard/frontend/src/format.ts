@@ -227,6 +227,11 @@ export function sizedImage(url: string | null, width: number): string | null {
   }
 }
 
+/** One of our own pictures, no larger than needed: the originals have up to 60 megapixels. */
+export function small(url: string | null, px: number): string | null {
+  return url && `${url}${url.includes("?") ? "&" : "?"}px=${px}`;
+}
+
 export const ASSET_STATUS: Record<string, { label: string; color: string }> = {
   received: { label: "Waiting to be checked", color: "gray" },
   checking: { label: "Checking…", color: "blue" },
