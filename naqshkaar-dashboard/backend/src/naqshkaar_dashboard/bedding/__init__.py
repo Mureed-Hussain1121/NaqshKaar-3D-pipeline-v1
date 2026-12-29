@@ -134,8 +134,9 @@ def has_pillows(points: np.ndarray, m: Mattress) -> bool:
 class Room:
     """How far the duvet may hang down and stand out on one side."""
 
-    drop: float
+    drop: float  # 0: it cannot hang down here
     out: float
+    rim: float = 0.0  # so much higher than the mattress is its edge, or the rail right at it
 
 
 def room_around(points: np.ndarray, m: Mattress, size: tuple[float, float]) -> dict[str, Room]:
@@ -153,9 +154,13 @@ def room_around(points: np.ndarray, m: Mattress, size: tuple[float, float]) -> d
         wall = beside[(points[:, 1] > m.top + 0.01) & (beside > 0.004) & (points[:, other] > low) & (points[:, other] < high)]
         if len(wall) > 30:
             free = min(free, max(0.0, float(np.percentile(wall, 3)) - 0.004))
-        out[side] = Room(drop, float(min(free, MOST_OUT))) if free >= LEAST_OUT and drop >= 0.03 else Room(0.0, 0.0)
+        edge_of_it = points[(np.abs(beside + 0.02) < 0.02) & (np.abs(points[:, 1] - m.top) < 0.04) & (points[:, other] > low)
+                            & (points[:, other] < high)]  # fmt: skip
+        rim = max(0.0, float(np.percentile(edge_of_it[:, 1], 90)) - m.top) if len(edge_of_it) > 30 else 0.0
+        hangs = free >= LEAST_OUT and drop >= 0.03
+        out[side] = Room(drop, float(min(free, MOST_OUT)), rim) if hangs else Room(0.0, 0.0, rim)
     if min(out["left"].drop, out["right"].drop) == 0.0:  # a duvet that hangs down on one side only looks forgotten
-        out["left"] = out["right"] = Room(0.0, 0.0)
+        out |= {side: Room(0.0, 0.0, out[side].rim) for side in ("left", "right")}
     drop = min(out["left"].drop, out["right"].drop)
     return {**out, "left": replace(out["left"], drop=drop), "right": replace(out["right"], drop=drop)}
 
@@ -218,7 +223,7 @@ def _duvet(m: Mattress, around: dict[str, Room], colour: str) -> list[Part]:
     half = float(widths[name]) / 2
     inset = {side: 0.0 if room.drop else 0.012 for side, room in around.items()}
     m = replace(m, left=m.left + inset["left"], right=m.right - inset["right"], front=m.front - inset["front"])
-    around = {side: room if room.drop else Room(TUCK, 0.0) for side, room in around.items()}
+    around = {side: room if room.drop else Room(TUCK - room.rim, 0.0) for side, room in around.items()}
     start = m.back + np.clip(0.27 * m.length, 0.4, 0.58)  # the pillows lie before it
     # on top: stretched to the mattress. Beyond its edges: as far out and down as there is room
     side = np.where(p[:, 0] < 0, -1, 1)

@@ -170,6 +170,8 @@ def save(db: Session, storage: Storage, asset: Asset, look: bedding.Look | None,
         return
     if asset.distortion and assets.shown_as_a_box(asset):
         raise JobError("The app shows this bed as a box: bedding would not be seen. Correct the size first", 409)
+    if wish:
+        _check(_mattress(wish, _shape_of(storage, asset)), _shape_of(storage, asset)[2])
     before = asset.bedding
     asset.bedding = {"colour": look.colour, "pillows": look.pillows, "add_mattress": look.add_mattress, "mattress": wish,
                      "for": _stands(asset), "by": by, "at": now_utc().isoformat()}  # fmt: skip
