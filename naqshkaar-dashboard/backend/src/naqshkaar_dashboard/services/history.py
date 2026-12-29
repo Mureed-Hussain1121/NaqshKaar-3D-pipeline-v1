@@ -26,6 +26,7 @@ WORDS = {
     "put_back": "put back from the bin", "deleted": "deleted for good", "selected": "changed the working list",
     "key_made": "made a key", "key_revoked": "revoked a key", "setting": "changed a setting", "backup": "made a backup",
     "freed": "freed up space", "scraper": "ran the scraper",
+    "change_accepted": "took a strange change of the store over", "change_refused": "kept ours against a strange change of the store",
 }  # fmt: skip
 
 

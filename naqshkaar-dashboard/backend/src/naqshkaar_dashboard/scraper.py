@@ -107,6 +107,23 @@ product_images = Table(
     Column("ai_mark", Text),  # named | probable (scraper migration 0007)
 )
 
+scrape_runs = Table(
+    "scrape_runs",
+    scraper_meta,
+    Column("id", Integer, primary_key=True),
+    Column("store_id", Integer),
+    Column("started_at", DateTime(timezone=True)),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("status", Text),  # running | success | suspect | failed | stopped
+    Column("urls_found", Integer),
+    Column("products_new", Integer),
+    Column("products_updated", Integer),
+    Column("products_unchanged", Integer),
+    Column("products_failed", Integer),
+    Column("products_flagged", Integer),
+    Column("notes", Text),
+)
+
 _WRITTEN_ONLY = {"source_url"}  # needed to add a product, not part of the view
 
 # studio.products (migration 0010): every product as the dashboard sees it, with a person's changes laid over the
@@ -123,7 +140,7 @@ catalogue = Table(
     Column("deleted_at", DateTime(timezone=True)),
 )
 
-CONTRACT_TABLES = (stores, categories, products, product_images)
+CONTRACT_TABLES = (stores, categories, products, product_images, scrape_runs)
 
 
 def verify_contract(conn: Connection) -> list[str]:

@@ -20,7 +20,7 @@ app, checks, review, Supabase).
 
 ## Protocol 2 in short
 
-The worker package in this repository (`naqshkaar-catalogue-studio/generator`, version 2.1.0) already speaks it. You
+The worker package in this repository (`naqshkaar-catalogue-studio/generator`, version 2.2.0) already speaks it. You
 need this only to understand the log or to change an engine.
 
 | Step | Request | Notes |
@@ -107,7 +107,8 @@ git clone https://github.com/Mureed-Hussain1121/NaqshKaar-3D-pipeline-v1.git
 cd NaqshKaar-3D-pipeline-v1
 git switch improve/review      # protocol 2 is on this branch until the owner has merged it into main
 ```
-Later, to take the owner's updates: `git pull`, then rebuild the worker (step 5's `up -d --build`).
+Later, to take the owner's updates: `git pull`, then rebuild the worker (step 5's `up -d --build`). **Needed for 2.2.0 of 2026-12-29.** Every model it
+makes then says `worker_version` 2.2.0 in its details.
 
 Run everything from the repository root (the folder that contains `naqshkaar-dashboard/`).
 
@@ -171,6 +172,7 @@ command does one step: it queues the models, waits, and writes one comparison sh
 .venv\Scripts\naqshkaar-dashboard gpu-test c          # + 22 steps instead of 12
 .venv\Scripts\naqshkaar-dashboard gpu-test d          # + 1536_cascade
 .venv\Scripts\naqshkaar-dashboard gpu-test e          # + several pictures at once (an experiment, off by default)
+.venv\Scripts\naqshkaar-dashboard gpu-test several    # one photo, `cycle` and `route` side by side (see below)
 .venv\Scripts\naqshkaar-dashboard gpu-test            # where it stands
 .venv\Scripts\naqshkaar-dashboard gpu-test --use      # at the end: every job from now on uses what was kept
 ```
@@ -185,6 +187,12 @@ Rules for this day:
    fabric: a person's eyes have the last word. Worth keeping: `gpu-test b --keep`. If not, simply go on with the next step.
 4. A step that makes everything slower has to be clearly better, not just a little.
 5. Step e needs a second good picture of the same product; products without one are left out and the command says so.
+
+**Several photos of one product (`gpu-test several`, new in 2.2.0).** Rebuild the worker first (`up -d --build`): an image of 2.1.0 does not know these ways. The
+command takes products with at least two good photos and makes each three times with the same seed: from one photo, with `cycle` (one photo per step, in turn), and
+with `route` (every part of the object listens to the photo that shows it best, after UMI3D). The sheet shows them beside each other with seconds and memory. If the card's
+memory runs out in `route`, the worker goes on with `cycle` and says so in the job. **How good either looks has never been seen on a real GPU**: it is written and tested with
+small stand-in networks only. The dashboard uses `cycle` until the owner chooses under Settings, Quality.
 
 Write down for the owner: the table of the memory test, for each step "better on … of 8", seconds per model, and the sheets.
 

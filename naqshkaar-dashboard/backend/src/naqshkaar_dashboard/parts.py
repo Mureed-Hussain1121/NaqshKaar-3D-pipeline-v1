@@ -1,7 +1,8 @@
 """The pieces of a set: how they are named, which one is the main piece, and how the app places them. Pure.
 
 A set ("King bed & 2 side tables") has a list of `components` (contract/catalogue-product/v1): kinds of pieces, each with its
-own size and how many of it there are. The product's own size and model are those of the MAIN piece, the largest one.
+own size and how many of it there are. The product's own size and model are those of the MAIN piece, the largest one (by
+width x depth x height, as the scraper counts it).
 Every other kind of piece has a key made from its name. Pictures, jobs and models of that piece carry the key in their
 column `piece`; there it is NULL for the product itself.
 """
@@ -41,12 +42,11 @@ def size_cm(part: Component) -> tuple[Decimal, Decimal, Decimal] | None:
 
 
 def main_place(components: Any) -> int | None:
-    """Which piece the product's own size and model stand for: the one that covers the most floor, as in the app. The
-    first one while no piece has a size."""
+    """Which piece the product's own size and model stand for: the largest. The first one while no piece has a size."""
     known = [(n, s) for n, (_, part) in enumerate(keyed(components)) if (s := size_cm(part)) is not None]
     if not known:
         return 0 if keyed(components) else None
-    return max(known, key=lambda k: (k[1][0] * k[1][1], -k[0]))[0]
+    return max(known, key=lambda k: (k[1][0] * k[1][1] * k[1][2], -k[0]))[0]
 
 
 def others(components: Any) -> dict[str, dict[str, Any]]:

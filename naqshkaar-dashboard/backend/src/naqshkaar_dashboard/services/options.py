@@ -38,16 +38,21 @@ def _presets(value: Any) -> dict[str, Any]:
     return out
 
 
+def _on_this_computer(folder: Path) -> bool:
+    """Not a folder of another computer: a program is started from it, or our database is written into it."""
+    return folder.is_absolute() and not str(folder).startswith(("\\\\", "//"))
+
+
 def _folder(value: Any) -> str:
     folder = Path(str(value or ""))
-    if not folder.is_absolute() or not (folder / "src" / "catalogue" / "cli.py").is_file():
+    if not _on_this_computer(folder) or not (folder / "src" / "catalogue" / "cli.py").is_file():
         raise JobError("This is not the scraper's folder: it has src\\catalogue\\cli.py in it")
     return str(folder)
 
 
 def _backup_folder(value: Any) -> str:
     folder = Path(str(value or ""))
-    if not folder.is_absolute() or folder.exists() and not folder.is_dir():
+    if not _on_this_computer(folder) or folder.exists() and not folder.is_dir():
         raise JobError("Give a whole path of a folder, like D:\\naqshkaar-backups")
     return str(folder)
 

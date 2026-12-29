@@ -34,7 +34,7 @@ STUDIO_TABLES = (
     "studio.product_edits, studio.activity, studio.settings, "
     "studio.engines, studio.api_keys"
 )
-STUB_TABLES = "public.product_images, public.products, public.categories, public.stores"
+STUB_TABLES = "public.scrape_runs, public.product_images, public.products, public.categories, public.stores"
 
 
 def _test_url() -> str:

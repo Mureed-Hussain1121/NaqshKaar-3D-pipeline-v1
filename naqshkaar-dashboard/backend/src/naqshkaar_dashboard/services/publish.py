@@ -212,6 +212,10 @@ REVIEW_REASONS = {
     "unmapped_category": "The store's category is not known to us.",
     "multiple_prices_in_field": "The price field held several prices.",
     "dimension_one_module": "The size seems to be that of one module, not of the whole product.",
+    "dimension_size_not_named": "Several sizes are sold, and the page does not say which one this is.",
+    "dimension_without_mirror": "The dresser is sold with its mirror, and the height is the dresser's alone.",
+    "dimension_part_taller": "The page says that the back is higher than the whole.",
+    "change_held": "The store changed it so much that it cannot be right: take the change over, or keep what we had.",
 }
 HARMLESS = {"missing_description"}
 

@@ -18,7 +18,7 @@ from fastapi import (
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from naqshkaar_dashboard import machine, serializers
+from naqshkaar_dashboard import machine, read_sizes, serializers
 from naqshkaar_dashboard.config import get_settings
 from naqshkaar_dashboard.db import get_db
 from naqshkaar_dashboard.deps import require_admin, storage_dep
@@ -276,6 +276,23 @@ def mark_picture(picture_id: int, body: Mark, db: Session = Depends(get_db), key
         raise refuse(exc) from exc
     db.commit()
     return _pictures(db, picture.product_id)
+
+
+@router.get("/pictures/{picture_id}/sizes")
+def sizes_in_picture(picture_id: int, db: Session = Depends(get_db), storage: Storage = Depends(storage_dep)):
+    """The numbers drawn in the picture. Which is which is said by the person who looks at it; nothing is changed here."""
+    picture = db.get(ProductPicture, picture_id)
+    if picture is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such picture")
+    try:
+        img = pictures.original(storage, picture)
+        with machine.HEAVY:
+            found = read_sizes.read(img)
+    except JobError as exc:
+        raise refuse(exc) from exc
+    except read_sizes.NotInstalled as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"found": read_sizes.as_json(found), "width_px": img.width, "height_px": img.height}
 
 
 @router.post("/pictures/{picture_id}/cut-out", status_code=status.HTTP_201_CREATED)

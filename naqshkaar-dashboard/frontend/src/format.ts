@@ -142,6 +142,10 @@ const REASONS: Record<string, ReasonText> = {
     help: () => "The size seems to be that of one module, not of the whole product.",
     fix: SET_SIZE,
   },
+  dimension_size_not_named: { label: "Whose size?", help: () => "Several sizes are sold, and the page does not say which one this size is.", fix: SET_SIZE },
+  dimension_without_mirror: { label: "Height without the mirror", help: () => "It is sold with a mirror, and the height is the dresser's alone. Its picture shows both.", fix: SET_SIZE },
+  dimension_part_taller: { label: "Back higher than the whole", help: () => "The page gives the back a greater height than the whole product.", fix: SET_SIZE },
+  change_held: { label: "Strange change", help: (d) => `The store changed the ${d || "product"} so much that it may be a mistake. Decide on the Stores page.` },
   dimension_conflict: { label: "Sizes disagree", help: () => "Two parts of the page give different sizes.", fix: SET_SIZE },
   dimension_axes_ambiguous: {
     label: "Width or depth unclear",

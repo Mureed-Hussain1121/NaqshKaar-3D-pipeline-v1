@@ -14,6 +14,7 @@ import PublishPage from "./pages/PublishPage";
 import ReviewPage from "./pages/ReviewPage";
 import SettingsPage from "./pages/SettingsPage";
 import SignInPage from "./pages/SignInPage";
+import StoresPage from "./pages/StoresPage";
 
 export default function App() {
   const session = useQuery({
@@ -55,6 +56,7 @@ export default function App() {
         <Route path="/generate/:productId" element={<GeneratePage />} />
         <Route path="/jobs" element={<JobsPage />} />
         <Route path="/publish" element={<PublishPage />} />
+        <Route path="/stores" element={<StoresPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/home" replace />} />
       </Routes>

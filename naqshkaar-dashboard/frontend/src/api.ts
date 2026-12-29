@@ -1,7 +1,7 @@
 // The one place that talks to the backend. Same origin, so the HttpOnly session cookie goes along by
 // itself; every change also sends X-Dashboard: 1, which the backend demands (CSRF protection).
 import type {
-  AppView, Asset, BeddingInfo, BeddingWish, BinItem, Category, Corner, DashboardSettings, Edits, Engine, Filters, FlowOverview, HealthItem, HistoryItem,
+  AppView, Asset, BeddingInfo, BeddingWish, BinItem, DoctorFinding, HeldList, ReadSize, RunLine, StoresOverview, StoreWay, Category, Corner, DashboardSettings, Edits, Engine, Filters, FlowOverview, HealthItem, HistoryItem,
   HomeData, Job, Key, LiveAction, Made, Page, Picture, ProductDetail, ProductSummary, PublishOverview, PublishResult, Quality,
   ReviewList, SetAnswer, SplitView, Stats, StorageUse, Task, TheSet, Worker,
 } from "./types";
@@ -190,6 +190,14 @@ export const api = {
   remakeLight: (assetIds?: string[]) =>
     request<{ task: Task | null }>("POST", "/api/assets/remake-light", assetIds ? { asset_ids: assetIds } : {}),
   checkAgain: (id: string) => request<Asset>("POST", `/api/assets/${id}/check-again`),
+
+  stores: () => request<StoresOverview>("GET", "/api/stores"),
+  doctor: () => request<{ ready: boolean; findings: DoctorFinding[] }>("GET", "/api/stores/doctor"),
+  held: (code: string, store: string | null, offset = 0) => request<HeldList>("GET", `/api/stores/held${query({ code, store, offset })}`),
+  runStore: (store: string, way: StoreWay) => request<Task>("POST", `/api/stores/${store}/run`, { way }),
+  runLog: (taskId: number) => request<{ lines: RunLine[] }>("GET", `/api/stores/runs/${taskId}/log`),
+  heldChange: (productId: number, what: string, accept: boolean) => request<{ message: string }>("POST", `/api/products/${productId}/held-change`, { what, accept }),
+  readSizes: (pictureId: number) => request<{ found: ReadSize[] }>("GET", `/api/pictures/${pictureId}/sizes`),
 
   bedding: (id: string) => request<BeddingInfo>("GET", `/api/assets/${id}/bedding`),
   setBedding: (id: string, wish: BeddingWish | null) => request<Asset>("PUT", `/api/assets/${id}/bedding`, wish ?? undefined),

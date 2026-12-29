@@ -98,6 +98,41 @@ export interface PhotoMatch {
   pictures: 2 | 3;
 }
 
+export interface StoreRun {
+  id: number; status: "running" | "success" | "suspect" | "failed" | "stopped"; started_at: string; finished_at: string | null;
+  found: number; new: number; updated: number; unchanged: number; failed: number; flagged: number; notes: string | null;
+}
+
+export interface StoreInfo {
+  slug: string; name: string; products: number; clean: number; runs: StoreRun[]; held: { code: string; count: number; label: string }[];
+}
+
+export interface Schedule { on: boolean; at: string; stores: string[] }
+
+export interface StoresOverview {
+  stores: StoreInfo[]; schedule: Schedule; folder: string; running: Task | null; ways: Record<StoreWay, string>;
+}
+
+export type StoreWay = "known" | "all" | "try";
+export type HeldFix = "size" | "pieces" | "category" | "change" | "picture";
+
+export interface HeldProduct {
+  id: number; title: string; store: string; product_url: string; category: string | null; price: string | null; edit_version: number;
+  size_cm: (number | null)[]; reasons: string[]; page_says: Record<string, string>; suggested: string | null;
+  changes: { what: "price" | "name" | "pictures"; old: string | null; new: string | null; since: string | null }[];
+}
+
+export interface HeldList { code: string; label: string; fix: HeldFix; total: number; items: HeldProduct[] }
+
+export interface DoctorFinding { code: string; state: "ok" | "warn" | "fail"; text: string; store: string | null; todo: string }
+
+export interface RunLine {
+  event: "start" | "request" | "product" | "end" | "error" | "text"; title?: string | null; kind?: string; detail?: string; number?: number;
+  message?: string; status?: string; notes?: string[]; store?: string; pause_seconds?: number; url?: string;
+}
+
+export interface ReadSize { text: string; cm: string | null; number: string | null; box: [number, number, number, number]; sure: number }
+
 export interface Bedding { colour: string; pillows: number; add_mattress: boolean; by?: string; at?: string }
 
 export interface BeddingWish extends Pick<Bedding, "colour" | "pillows" | "add_mattress"> { mattress: MattressEdges | null }

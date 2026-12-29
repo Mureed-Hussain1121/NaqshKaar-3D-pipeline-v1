@@ -11,6 +11,7 @@ import { IconAlertTriangle, IconArrowDown, IconArrowUp, IconCloudUpload, IconDot
 import type { Picture } from "../types";
 import { useAct, useRefresh } from "../work";
 import CutoutEditor from "./CutoutEditor";
+import ReadSizes from "./ReadSizes";
 
 const MARK: Record<string, { label: string; color: string }> = {
   main: { label: "Main picture", color: "teal" }, side: { label: "Other side", color: "blue" }, not_this: { label: "Not this product", color: "gray" },
@@ -24,6 +25,7 @@ export default function Pictures({ productId, flat, fromStore }: { productId: nu
   const [sending, setSending] = useState<string | null>(null);
   const [editing, setEditing] = useState<Picture | null>(null);
   const [large, setLarge] = useState<Picture | null>(null);
+  const [reading, setReading] = useState<Picture | null>(null);
   const busy = useRef(false);
 
   const send = async (files: File[]) => {
@@ -107,6 +109,7 @@ export default function Pictures({ productId, flat, fromStore }: { productId: nu
                     <Menu.Divider />
                     {!p.cutout_url && <Menu.Item onClick={() => act.mutate({ run: () => api.cutOut(p.id), done: "Removing the background, about 35 seconds" })}>Cut out now</Menu.Item>}
                     {p.original_url && <Menu.Item onClick={() => setEditing(p)}>{p.cutout_url ? "Correct the cut-out" : "Cut out by hand"}</Menu.Item>}
+                    {p.original_url && p.piece === null && <Menu.Item onClick={() => setReading(p)}>Read sizes from this picture</Menu.Item>}
                     <Menu.Item color="red" onClick={() => act.mutate({ run: () => api.toBin("picture", p.id), done: "In the bin for 30 days" })}>Delete</Menu.Item>
                   </Menu.Dropdown>
                 </Menu>
@@ -121,6 +124,7 @@ export default function Pictures({ productId, flat, fromStore }: { productId: nu
       </SimpleGrid>
       {editing && <CutoutEditor picture={editing} flat={flat} onClose={() => setEditing(null)}
         onSaved={() => { setEditing(null); notifications.show({ color: "teal", message: "Saved" }); refresh(); }} />}
+      {reading && <ReadSizes picture={reading} productId={productId} onClose={() => setReading(null)} />}
       <Modal opened={!!large} onClose={() => setLarge(null)} size="xl" centered title="Picture">
         {large && <img src={small(large.original_url, 1600) ?? sizedImage(large.source_url, 1600) ?? ""} alt="" referrerPolicy="no-referrer" style={{ width: "100%", maxHeight: "75vh", objectFit: "contain", background: "#fff" }} />}
       </Modal>

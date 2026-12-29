@@ -24,6 +24,7 @@ dependencies = [
     "scipy>=1.10",
     "jsonschema>=4.20",
     "onnxruntime>=1.18",  # the background remover, on the CPU
+    "rapidocr-onnxruntime>=1.4,<2",  # reads sizes drawn in a picture; Apache 2.0, its models are in the package
 ]
 
 [project.optional-dependencies]
@@ -34,6 +35,9 @@ naqshkaar-dashboard = "naqshkaar_dashboard.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+naqshkaar_dashboard = ["bedding/*.npz", "bedding/*.webp", "bedding/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

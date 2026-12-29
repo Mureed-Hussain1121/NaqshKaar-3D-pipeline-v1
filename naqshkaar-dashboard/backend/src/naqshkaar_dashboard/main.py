@@ -21,6 +21,7 @@ from naqshkaar_dashboard.routers import models as models_router
 from naqshkaar_dashboard.routers import office as office_router
 from naqshkaar_dashboard.routers import products as products_router
 from naqshkaar_dashboard.routers import session as session_router
+from naqshkaar_dashboard.routers import stores as stores_router
 from naqshkaar_dashboard.routers import tasks as tasks_router
 from naqshkaar_dashboard.routers import worker as worker_router
 from naqshkaar_dashboard.services import (  # noqa: F401 - bulk, make and upkeep add their tasks
@@ -30,6 +31,7 @@ from naqshkaar_dashboard.services import (  # noqa: F401 - bulk, make and upkeep
     flow,
     jobs,
     make,
+    stores,
     tasks,
     upkeep,
 )
@@ -44,6 +46,7 @@ def sweep_stale_jobs() -> int:
         flow.refresh_sizes(session)
         requeued = jobs.requeue_stale_jobs(session)
         bin.sweep(session, get_storage())
+        stores.start_due(session)
     # a job may be completed after its last model was checked: look at every sweep, not only after a check
     flow.after_checks(get_engine(), get_storage())
     return requeued
@@ -114,6 +117,7 @@ def create_app() -> FastAPI:
     app.include_router(models_router.router)
     app.include_router(tasks_router.router)
     app.include_router(office_router.router)
+    app.include_router(stores_router.router)
 
     @app.get("/api/health", tags=["meta"])
     def health():

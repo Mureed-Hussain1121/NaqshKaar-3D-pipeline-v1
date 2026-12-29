@@ -26,7 +26,7 @@ NEW_COLUMNS = {"source_product_id", "line_id", "variant_label", "in_stock", "dim
 
 # The same two files live in the scraper's and the app's repository. A change is a new version, in all three.
 PINNED = {
-    "schema.json": "834a83682d5f7d468a90bc781a65b164fdeca10c34b865155e0c3fe74318a814",
+    "schema.json": "d46876bceafe69ef65307ede4cd9af562e5947ea2756fe596a3e1615e547f85d",
     "examples.json": "4bf701a296029e75f69185f32806bc2b6eefefedb075476d5741bee02537fd3a",
 }
 
